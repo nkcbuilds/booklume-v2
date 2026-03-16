@@ -17,7 +17,7 @@ class TestDeleteFlow(unittest.IsolatedAsyncioTestCase):
         os.environ["PIPELINE_PUSH_TOKEN"] = "test-token"
 
         global delete_book
-        from main import delete_book
+        from routers.books import delete_book
 
     @classmethod
     def tearDownClass(cls):
@@ -27,7 +27,7 @@ class TestDeleteFlow(unittest.IsolatedAsyncioTestCase):
             else:
                 os.environ[key] = value
 
-    @patch("main.db")
+    @patch("routers.books.db")
     @patch("services.storage.storage_service.delete_book_dir")
     async def test_delete_book(self, mock_delete_dir, mock_db):
         # Setup mocks
@@ -52,7 +52,7 @@ class TestDeleteFlow(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(mock_batch.commit.called)
         mock_delete_dir.assert_called_once_with("book123")
 
-    @patch("main.db")
+    @patch("routers.books.db")
     @patch("services.storage.storage_service.delete_book_dir")
     async def test_delete_book_not_found(self, mock_delete_dir, mock_db):
         mock_book_ref = MagicMock()
@@ -69,7 +69,7 @@ class TestDeleteFlow(unittest.IsolatedAsyncioTestCase):
         mock_db.batch.assert_not_called()
         mock_delete_dir.assert_not_called()
 
-    @patch("main.db")
+    @patch("routers.books.db")
     @patch("services.storage.storage_service.delete_book_dir")
     async def test_delete_book_forbidden(self, mock_delete_dir, mock_db):
         mock_book_ref = MagicMock()
@@ -87,7 +87,7 @@ class TestDeleteFlow(unittest.IsolatedAsyncioTestCase):
         mock_db.batch.assert_not_called()
         mock_delete_dir.assert_not_called()
 
-    @patch("main.db", new=None)
+    @patch("routers.books.db", new=None)
     @patch("services.storage.storage_service.delete_book_dir")
     async def test_delete_book_db_unavailable(self, mock_delete_dir):
         token = {"uid": "user1"}

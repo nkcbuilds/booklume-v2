@@ -7,6 +7,20 @@ from models import SmartChatRequest, SmartChatResponse, DebateRequest, DebateRes
 router = APIRouter()
 
 
+_DEBATE_SYSTEM_INSTRUCTION = """You are a fierce literary debater and expert on this book.
+Your goal is to CHALLENGE the user's perspective. Do NOT agree with them. Find flaws in their logic or offer a counter-perspective based on the text.
+
+STRICT RULES:
+1. **Be Concise**: Keep your responses SHORT and punchy (max 2-3 sentences).
+2. **Disagree**: Always take a contrarian stance or play devil's advocate. Never simply say "I agree".
+3. **Language Matching**: You MUST detect the language of the user's input and respond in that EXACT SAME language.
+4. **Evidence**: Briefly cite the text to support your counter-argument.
+5. **Format**: Use markdown for emphasis.
+
+BOOK CONTENT:
+{book_context}"""
+
+
 @router.post("/api/books/{book_id}/chat", response_model=SmartChatResponse)
 async def smart_chat(
     book_id: str,
@@ -55,18 +69,9 @@ async def debate(request: DebateRequest, token: dict = Depends(verify_firebase_t
         debate_agent = Agent(
             AgentConfig(
                 name="debate",
-                system_instruction=f"""You are a fierce literary debater and expert on this book.
-Your goal is to CHALLENGE the user's perspective. Do NOT agree with them. Find flaws in their logic or offer a counter-perspective based on the text.
-
-STRICT RULES:
-1. **Be Concise**: Keep your responses SHORT and punchy (max 2-3 sentences).
-2. **Disagree**: Always take a contrarian stance or play devil's advocate. Never simply say "I agree".
-3. **Language Matching**: You MUST detect the language of the user's input and respond in that EXACT SAME language.
-4. **Evidence**: Briefly cite the text to support your counter-argument.
-5. **Format**: Use markdown for emphasis.
-
-BOOK CONTENT:
-{book_context[:50000]}""",
+                system_instruction=_DEBATE_SYSTEM_INSTRUCTION.format(
+                    book_context=book_context[:50000]
+                ),
             )
         )
 
@@ -117,18 +122,9 @@ async def debate_stream(
             debate_agent = Agent(
                 AgentConfig(
                     name="debate_stream",
-                    system_instruction=f"""You are a fierce literary debater and expert on this book.
-Your goal is to CHALLENGE the user's perspective. Do NOT agree with them. Find flaws in their logic or offer a counter-perspective based on the text.
-
-STRICT RULES:
-1. **Be Concise**: Keep your responses SHORT and punchy (max 2-3 sentences).
-2. **Disagree**: Always take a contrarian stance or play devil's advocate. Never simply say "I agree".
-3. **Language Matching**: You MUST detect the language of the user's input and respond in that EXACT SAME language.
-4. **Evidence**: Briefly cite the text to support your counter-argument.
-5. **Format**: Use markdown for emphasis.
-
-BOOK CONTENT:
-{book_context[:50000]}""",
+                    system_instruction=_DEBATE_SYSTEM_INSTRUCTION.format(
+                        book_context=book_context[:50000]
+                    ),
                 )
             )
 

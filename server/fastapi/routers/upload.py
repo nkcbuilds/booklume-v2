@@ -1,6 +1,6 @@
 import uuid
 from typing import Optional
-from datetime import datetime
+from datetime import datetime, timezone
 from fastapi import (
     APIRouter,
     Depends,
@@ -8,7 +8,6 @@ from fastapi import (
     File,
     UploadFile,
     Form,
-    BackgroundTasks,
 )
 from deps import (
     db,
@@ -78,7 +77,7 @@ async def create_uploaded_book_record(
     )
     sign_in_provider = token.get("firebase", {}).get("sign_in_provider")
     artifact_version = (
-        f"{datetime.utcnow().strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:8]}"
+        f"{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:8]}"
     )
     initial_pipeline_state = pipeline_service.build_initial_book_state()
 
@@ -91,7 +90,7 @@ async def create_uploaded_book_record(
             "title": final_title,
             "author": author,
             "page_count": page_count,
-            "created_at": datetime.utcnow(),
+            "created_at": datetime.now(timezone.utc),
             "artifact_version": artifact_version,
             "status": initial_pipeline_state["status"],
             "lifecycle_status": initial_pipeline_state["lifecycle_status"],
@@ -142,7 +141,6 @@ async def upload_book_v2(
 async def upload_book(
     file: UploadFile = File(...),
     title: Optional[str] = Form(None),
-    background_tasks: BackgroundTasks = None,
     token: dict = Depends(verify_firebase_token),
 ):
     return await create_uploaded_book_record(file, title, token)

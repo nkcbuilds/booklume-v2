@@ -16,23 +16,26 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (id.includes('node_modules')) {
-            if (id.includes('lucide-react')) {
+          const normalizedId = id.replace(/\\/g, '/');
+          const match = normalizedId.match(/\/node_modules\/((?:@[^/]+\/)?[^/]+)/);
+          if (match) {
+            const pkg = match[1];
+            if (pkg === 'lucide-react') {
               return 'vendor-lucide';
             }
-            if (id.includes('recharts')) {
+            if (pkg === 'recharts') {
               return 'vendor-recharts';
             }
-            if (id.includes('firebase')) {
+            if (pkg === 'firebase' || pkg.startsWith('@firebase/')) {
               return 'vendor-firebase';
             }
-            if (id.includes('@radix-ui')) {
+            if (pkg.startsWith('@radix-ui/')) {
               return 'vendor-radix';
             }
-            if (id.includes('framer-motion') || id.includes('motion')) {
+            if (pkg === 'framer-motion' || pkg === 'motion') {
               return 'vendor-motion';
             }
-            if (id.includes('react') || id.includes('react-dom') || id.includes('react-router')) {
+            if (pkg === 'react' || pkg === 'react-dom' || pkg === 'react-router' || pkg === 'react-router-dom') {
               return 'vendor-react';
             }
             return 'vendor';

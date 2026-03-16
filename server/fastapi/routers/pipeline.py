@@ -21,7 +21,7 @@ async def get_book_pipeline(
     book_id: str,
     token: dict = Depends(verify_firebase_token),
 ):
-    book_ref, _, book_data = ensure_book_owner(book_id, token.get("uid"))
+    book_ref, _, _ = ensure_book_owner(book_id, token.get("uid"))
     active_jobs = pipeline_service.list_active_jobs(book_id) if pipeline_service else []
     jobs = []
     if db:
