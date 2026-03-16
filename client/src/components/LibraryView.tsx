@@ -197,7 +197,7 @@ export default function LibraryView({ onBack, onOpenBook, onViewProfile, onUpgra
                       <span className={`rounded-full border-2 px-2 py-1 text-[10px] font-black uppercase tracking-wide ${(book.capabilities?.images === 'ready' || book.capabilities?.images === 'partial') ? 'border-[#22C55E] bg-[#DCFCE7] text-[#166534]' : 'border-[#D4D4D8] bg-[#F4F4F5] text-[#71717A]'}`}>
                         Images
                       </span>
-                      <span className={`rounded-full border-2 px-2 py-1 text-[10px] font-black uppercase tracking-wide ${book.capabilities?.audio && book.capabilities.audio !== 'pending' ? 'border-[#22C55E] bg-[#DCFCE7] text-[#166534]' : 'border-[#D4D4D8] bg-[#F4F4F5] text-[#71717A]'}`}>
+                      <span className={`rounded-full border-2 px-2 py-1 text-[10px] font-black uppercase tracking-wide ${book.capabilities?.audio && ['starter_ready', 'partial', 'ready'].includes(book.capabilities.audio) ? 'border-[#22C55E] bg-[#DCFCE7] text-[#166534]' : 'border-[#D4D4D8] bg-[#F4F4F5] text-[#71717A]'}`}>
                         Audio
                       </span>
                     </div>

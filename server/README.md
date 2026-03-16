@@ -47,6 +47,7 @@ Copy them to `.env` locally and fill in your project-specific values.
 
 - Client: `http://localhost:3000`
 - FastAPI: `http://localhost:8000`
+- Worker: `http://localhost:8001`
 
 ## Run Locally
 

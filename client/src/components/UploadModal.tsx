@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Upload, X, FileText, CheckCircle } from 'lucide-react';
 import { useBookUpload, UploadResult } from '../hooks/useBookUpload';
@@ -16,7 +16,18 @@ export default function UploadModal({ onClose, onComplete }: UploadModalProps) {
   const [processingStep, setProcessingStep] = useState(0);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const completionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { uploadBook, isUploading, error } = useBookUpload();
+
+  // Clear the completion timer on unmount to prevent state updates after unmount.
+  useEffect(() => {
+    return () => {
+      if (completionTimerRef.current !== null) {
+        clearTimeout(completionTimerRef.current);
+        completionTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -74,7 +85,8 @@ export default function UploadModal({ onClose, onComplete }: UploadModalProps) {
         // Upload succeeded — show completion and hand off.
         setProgress(100);
         setProcessingStep(3);
-        setTimeout(() => {
+        completionTimerRef.current = setTimeout(() => {
+          completionTimerRef.current = null;
           onComplete(result);
         }, 500);
       } else {

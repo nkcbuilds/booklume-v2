@@ -97,14 +97,6 @@ function flowContentIntoPages(
                     });
                 }
             });
-
-            if (page.inlineImage.layout !== 'hero' && paragraphs.length > 0 && insertAfter >= paragraphs.length) {
-                segments.push({
-                    type: 'image',
-                    data: page.inlineImage,
-                    pdfPageRef: page.pageNumber
-                });
-            }
             continue;
         }
 

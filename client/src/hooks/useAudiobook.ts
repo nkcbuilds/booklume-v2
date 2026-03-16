@@ -100,8 +100,9 @@ export function useAudiobook(): UseAudiobookReturn {
     const requestMoreAudio = useCallback(async (bookId: string) => {
         try {
             await apiPost(`/api/books/${bookId}/audio/generate`);
-        } catch {
+        } catch (err) {
             // Best-effort; don't block playback on generation failures.
+            console.debug('[useAudiobook] requestMoreAudio failed:', err);
         }
     }, []);
 

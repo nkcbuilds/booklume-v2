@@ -100,8 +100,17 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
   // Determine if we're in "real book" mode or demo mode
   const isRealBookMode = Boolean(bookId);
   const isLoadingBook = isRealBookMode && streamedPages.length === 0 && !(pipelineStatus?.reader_ready) && isStreaming;
-  const chatReady = !bookId || pipelineStatus?.capabilities?.chat === 'ready';
-  const audioCapability = pipelineStatus?.capabilities?.audio || 'pending';
+  const chatReady = !bookId
+    || pipelineStatus?.capabilities?.chat === 'ready'
+    || Boolean(pipelineStatus?.feature_state?.chat_ready)
+    || Boolean(pipelineStatus?.feature_state?.analysis_ready)
+    || Boolean(pipelineStatus?.reader_ready);
+  const audioCapability = pipelineStatus?.capabilities?.audio || null;
+  const audioReady = audioCapability === 'ready'
+    || audioCapability === 'partial'
+    || audioCapability === 'starter_ready'
+    || Boolean(pipelineStatus?.feature_state?.audio_starter_ready)
+    || audioManifest.length > 0;
 
   // Build pages data with translations applied if available
   const pagesWithTranslations = useMemo(() => {
@@ -442,7 +451,7 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
     if (!bookId) {
       return;
     }
-    if (audioCapability === 'pending') {
+    if (!audioReady) {
       return;
     }
     if (!isPlaying && !isPaused) {
@@ -450,7 +459,7 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
       return;
     }
     togglePlayback();
-  }, [audioCapability, bookId, currentReaderPosition.page, isPaused, isPlaying, startPlayback, togglePlayback]);
+  }, [audioReady, bookId, currentReaderPosition.page, isPaused, isPlaying, startPlayback, togglePlayback]);
 
   // Get current spread data
   const currentSpreadData = spreads[currentSpread] || { spreadIndex: 0, leftPage: null, rightPage: null };
@@ -1675,11 +1684,11 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
                       ? 'Preparing audio...'
                       : isPlaying
                         ? `Speaking as ${currentPart?.speaker_label || 'Narrator'}`
-                        : audioCapability === 'pending'
+                        : !audioReady
                           ? 'Audio warming up'
-                          : audioCapability === 'starter_ready'
+                        : audioCapability === 'starter_ready'
                             ? 'Starter ready'
-                            : audioCapability === 'partial'
+                          : audioCapability === 'partial'
                               ? 'More audio generating'
                               : audioManifest.length > 0
                                 ? 'Audiobook ready'
@@ -1706,7 +1715,7 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
                   {/* Play/Pause Button */}
                   <button
                     onClick={handleAudioToggle}
-                    disabled={audioCapability === 'pending'}
+                    disabled={!audioReady}
                     className="w-16 h-16 rounded-full bg-[#A78BFA] border-4 border-[#18181B] hover:bg-[#C4B5FD] hover:scale-110 transition-all flex items-center justify-center shadow-[6px_6px_0px_0px_#000000] hover:shadow-[8px_8px_0px_0px_#000000] hover:translate-x-[-2px] hover:translate-y-[-2px]"
                   >
                     {isPlaying ? (

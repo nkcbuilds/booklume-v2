@@ -46,6 +46,8 @@ export function useTranslation(): UseTranslationReturn {
     const pollTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     // Track whether the hook is still mounted.
     const mountedRef = useRef(true);
+    // Monotonic request counter to ignore stale async responses.
+    const requestIdRef = useRef(0);
 
     /** Cancel any in-flight polling chain. */
     const cancelPolling = useCallback(() => {
@@ -88,20 +90,21 @@ export function useTranslation(): UseTranslationReturn {
         // Cancel any existing poll before starting a new one.
         cancelPolling();
 
+        const thisRequestId = ++requestIdRef.current;
         let lastFetchedCount = 0;
 
         const poll = async () => {
-            if (!mountedRef.current) return;
+            if (!mountedRef.current || requestIdRef.current !== thisRequestId) return;
 
             try {
                 const status = await checkStatus(bookId, language);
-                if (!mountedRef.current) return;
+                if (!mountedRef.current || requestIdRef.current !== thisRequestId) return;
                 setTranslationStatus(status);
 
                 // Fetch new pages if more have been translated
                 if (status.translated_pages > lastFetchedCount) {
                     const pages = await getTranslatedPages(bookId, language);
-                    if (!mountedRef.current) return;
+                    if (!mountedRef.current || requestIdRef.current !== thisRequestId) return;
                     setTranslatedPages(pages);
                     lastFetchedCount = status.translated_pages;
                 }
@@ -109,7 +112,7 @@ export function useTranslation(): UseTranslationReturn {
                 if (status.status === 'completed') {
                     // Final fetch to ensure we have all pages
                     const pages = await getTranslatedPages(bookId, language);
-                    if (!mountedRef.current) return;
+                    if (!mountedRef.current || requestIdRef.current !== thisRequestId) return;
                     setTranslatedPages(pages);
                     setIsTranslating(false);
                 } else if (status.status === 'error') {
@@ -139,6 +142,8 @@ export function useTranslation(): UseTranslationReturn {
             setTranslatedPages([]);
             setCurrentLanguage('en');
             setTranslationStatus(null);
+            setIsTranslating(false);
+            setError(null);
             return;
         }
 

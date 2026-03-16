@@ -11,7 +11,7 @@ import json
 import os
 import re
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -83,7 +83,9 @@ PAGE_CHUNK_SIZE = 5
 PIPELINE_TOPIC = (os.getenv("PIPELINE_PUBSUB_TOPIC") or "").strip()
 PIPELINE_PUSH_TOKEN = (os.getenv("PIPELINE_PUSH_TOKEN") or "").strip()
 JOB_LEASE_SECONDS = int(os.getenv("PIPELINE_JOB_LEASE_SECONDS", "900"))
-PIPELINE_INLINE_DISPATCH = os.getenv("PIPELINE_INLINE_DISPATCH", "true").strip().lower() not in {"0", "false", "no"}
+PIPELINE_INLINE_DISPATCH = os.getenv(
+    "PIPELINE_INLINE_DISPATCH", "true"
+).strip().lower() not in {"0", "false", "no"}
 JOB_TYPE_INGEST = "ingest_pdf"
 JOB_TYPE_READER_INDEX = "reader_index"
 JOB_TYPE_IMAGE = "image_generation"
@@ -121,7 +123,16 @@ def safe_sentence_excerpt(text: str, limit: int = 260) -> str:
 def keyword_tone(text: str) -> str:
     lowered = text.lower()
     tone_keywords = {
-        "tense": ["fear", "dark", "blood", "cold", "storm", "empty", "silence", "tremble"],
+        "tense": [
+            "fear",
+            "dark",
+            "blood",
+            "cold",
+            "storm",
+            "empty",
+            "silence",
+            "tremble",
+        ],
         "warm": ["smile", "sunlight", "gentle", "warm", "laugh", "tea", "home"],
         "mysterious": ["shadow", "secret", "whisper", "unknown", "hidden", "echo"],
         "urgent": ["run", "shout", "suddenly", "alarm", "hurry", "crash"],
@@ -206,8 +217,15 @@ class CanonicalBookPipeline:
         capabilities = book_data.get("capabilities") or self.default_capabilities()
         read_ready = capabilities.get("read") == CAPABILITY_READY
         chat_ready = capabilities.get("chat") == CAPABILITY_READY
-        images_ready = capabilities.get("images") in {CAPABILITY_PARTIAL, CAPABILITY_READY}
-        audio_ready = capabilities.get("audio") in {CAPABILITY_STARTER_READY, CAPABILITY_PARTIAL, CAPABILITY_READY}
+        images_ready = capabilities.get("images") in {
+            CAPABILITY_PARTIAL,
+            CAPABILITY_READY,
+        }
+        audio_ready = capabilities.get("audio") in {
+            CAPABILITY_STARTER_READY,
+            CAPABILITY_PARTIAL,
+            CAPABILITY_READY,
+        }
         return {
             "reader_ready": read_ready,
             "analysis_ready": chat_ready,
@@ -257,7 +275,9 @@ class CanonicalBookPipeline:
         for phase_name, phase_state in (book_data.get("phases") or {}).items():
             if phase_name in phases:
                 phases[phase_name].update(phase_state or {})
-        lifecycle_status = book_data.get("lifecycle_status") or book_data.get("status") or "uploaded"
+        lifecycle_status = (
+            book_data.get("lifecycle_status") or book_data.get("status") or "uploaded"
+        )
         runtime = {
             "lifecycle_status": lifecycle_status,
             "reader_ready": bool(book_data.get("reader_ready")),
@@ -267,14 +287,20 @@ class CanonicalBookPipeline:
             "phases": phases,
             "last_error": book_data.get("last_error"),
             "artifact_version": book_data.get("artifact_version") or "v1",
-            "audio_generation_started": book_data.get("audio_generation_started", False),
+            "audio_generation_started": book_data.get(
+                "audio_generation_started", False
+            ),
             "audio_reset_required": book_data.get("audio_reset_required", False),
         }
-        runtime["feature_state"] = self.compute_feature_state({"capabilities": capabilities})
+        runtime["feature_state"] = self.compute_feature_state(
+            {"capabilities": capabilities}
+        )
         runtime["status"] = lifecycle_status
         return runtime
 
-    def _merge_book_runtime(self, book_data: dict[str, Any], updates: dict[str, Any]) -> dict[str, Any]:
+    def _merge_book_runtime(
+        self, book_data: dict[str, Any], updates: dict[str, Any]
+    ) -> dict[str, Any]:
         merged = dict(book_data)
         merged.update(updates)
         runtime = self._book_runtime(merged)
@@ -288,7 +314,9 @@ class CanonicalBookPipeline:
             return "failed"
         if not runtime.get("reader_ready"):
             ingest_state = runtime["phases"]["ingest_pdf"]["status"]
-            return "ingesting" if ingest_state in {"running", "completed"} else "uploaded"
+            return (
+                "ingesting" if ingest_state in {"running", "completed"} else "uploaded"
+            )
         if (
             runtime["capabilities"].get("chat") == CAPABILITY_READY
             and runtime["phases"]["image_generation"]["status"] == "completed"
@@ -314,7 +342,7 @@ class CanonicalBookPipeline:
     ) -> dict[str, Any]:
         runtime = self._book_runtime(book_data)
         phase_state = runtime["phases"][phase]
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
         phase_state["status"] = status
         if progress is not None:
             phase_state["progress"] = max(0, min(progress, 100))
@@ -383,7 +411,7 @@ class CanonicalBookPipeline:
         job_id = self._job_doc_id(book_id, artifact_version, job_type, key)
         job_ref = self._job_collection().document(job_id)
         existing = job_ref.get()
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
         record = {
             "job_id": job_id,
             "book_id": book_id,
@@ -402,7 +430,7 @@ class CanonicalBookPipeline:
         }
         if existing.exists:
             current = existing.to_dict()
-            if current.get("status") == "completed":
+            if current.get("status") in ("completed", "pending", "running"):
                 return current
             record["attempt"] = current.get("attempt", 0)
             record["created_at"] = current.get("created_at", now)
@@ -418,7 +446,9 @@ class CanonicalBookPipeline:
             priority="high",
         )
 
-    def enqueue_reader_index_job(self, book_id: str, artifact_version: str, parent_job_id: Optional[str] = None) -> dict[str, Any]:
+    def enqueue_reader_index_job(
+        self, book_id: str, artifact_version: str, parent_job_id: Optional[str] = None
+    ) -> dict[str, Any]:
         return self._upsert_job(
             book_id=book_id,
             artifact_version=artifact_version,
@@ -504,13 +534,19 @@ class CanonicalBookPipeline:
                     "attempt": data.get("attempt", 0),
                 }
             )
-        jobs.sort(key=lambda item: (item["priority"] != "high", item["job_type"], item["job_id"]))
+        jobs.sort(
+            key=lambda item: (
+                item["priority"] != "high",
+                item["job_type"],
+                item["job_id"],
+            )
+        )
         return jobs
 
     def _claim_job(self, job_id: str) -> Optional[dict[str, Any]]:
         job_ref = self._job_collection().document(job_id)
         transaction = self.db.transaction()
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
 
         @g_firestore.transactional
         def _claim(txn):
@@ -543,7 +579,7 @@ class CanonicalBookPipeline:
         self._job_collection().document(job_id).set(
             {
                 "status": "completed",
-                "finished_at": datetime.utcnow(),
+                "finished_at": datetime.now(timezone.utc),
                 "lease_until": None,
                 "error": None,
             },
@@ -554,21 +590,25 @@ class CanonicalBookPipeline:
         self._job_collection().document(job_id).set(
             {
                 "status": "failed",
-                "finished_at": datetime.utcnow(),
+                "finished_at": datetime.now(timezone.utc),
                 "lease_until": None,
                 "error": error,
             },
             merge=True,
         )
 
-    def _replace_collection(self, book_ref, collection_name: str, items: list[dict[str, Any]], id_key: str) -> None:
+    def _replace_collection(
+        self, book_ref, collection_name: str, items: list[dict[str, Any]], id_key: str
+    ) -> None:
         collection = book_ref.collection(collection_name)
         for existing in collection.stream():
             existing.reference.delete()
         for item in items:
             collection.document(str(item[id_key])).set(item)
 
-    def _upsert_collection_items(self, book_ref, collection_name: str, items: list[dict[str, Any]], id_key: str) -> None:
+    def _upsert_collection_items(
+        self, book_ref, collection_name: str, items: list[dict[str, Any]], id_key: str
+    ) -> None:
         collection = book_ref.collection(collection_name)
         for item in items:
             collection.document(str(item[id_key])).set(item, merge=True)
@@ -637,8 +677,12 @@ class CanonicalBookPipeline:
                 for page in pages
                 if chapter["page_start"] <= page["page_number"] <= chapter["page_end"]
             ]
-            for batch_index, batch in enumerate(self._page_batches(chapter_pages, 3), start=1):
-                if batch and batch[-1]["page_number"] <= (starter_pages[-1]["page_number"] if starter_pages else 0):
+            for batch_index, batch in enumerate(
+                self._page_batches(chapter_pages, 3), start=1
+            ):
+                if batch and batch[-1]["page_number"] <= (
+                    starter_pages[-1]["page_number"] if starter_pages else 0
+                ):
                     continue
                 plan.append(
                     {
@@ -652,7 +696,9 @@ class CanonicalBookPipeline:
                 )
         return plan
 
-    def _get_plan_segment(self, book_data: dict[str, Any], segment_id: str) -> Optional[dict[str, Any]]:
+    def _get_plan_segment(
+        self, book_data: dict[str, Any], segment_id: str
+    ) -> Optional[dict[str, Any]]:
         for item in book_data.get("audio_plan", []) or []:
             if item.get("segment_id") == segment_id:
                 return item
@@ -663,13 +709,29 @@ class CanonicalBookPipeline:
         self._update_book(book_id, {"active_jobs": active_jobs})
         return active_jobs
 
-    def _refresh_image_progress(self, book_id: str, book_data: dict[str, Any]) -> dict[str, Any]:
+    def _refresh_image_progress(
+        self, book_id: str, book_data: dict[str, Any]
+    ) -> dict[str, Any]:
         image_plan = book_data.get("image_plan") or []
         plan_ids = [item["asset_id"] for item in image_plan]
-        assets = [doc.to_dict() for doc in self.db.collection("books").document(book_id).collection("image_assets").stream()]
-        generated = [asset for asset in assets if asset.get("status") == "generated" and asset.get("asset_id") in plan_ids]
+        assets = [
+            doc.to_dict()
+            for doc in self.db.collection("books")
+            .document(book_id)
+            .collection("image_assets")
+            .stream()
+        ]
+        generated = [
+            asset
+            for asset in assets
+            if asset.get("status") == "generated" and asset.get("asset_id") in plan_ids
+        ]
         status = CAPABILITY_PENDING
-        if not plan_ids and self._book_runtime(book_data)["phases"]["reader_index"]["status"] == "completed":
+        if (
+            not plan_ids
+            and self._book_runtime(book_data)["phases"]["reader_index"]["status"]
+            == "completed"
+        ):
             status = CAPABILITY_READY
         if generated:
             status = CAPABILITY_PARTIAL
@@ -680,7 +742,10 @@ class CanonicalBookPipeline:
         if plan_ids:
             progress = int((len(generated) / len(plan_ids)) * 100)
             phase_status = "running" if len(generated) < len(plan_ids) else "completed"
-        elif self._book_runtime(book_data)["phases"]["reader_index"]["status"] == "completed":
+        elif (
+            self._book_runtime(book_data)["phases"]["reader_index"]["status"]
+            == "completed"
+        ):
             phase_status = "completed"
             progress = 100
         runtime = self._book_runtime(book_data)
@@ -688,8 +753,13 @@ class CanonicalBookPipeline:
         runtime["phases"]["image_generation"]["status"] = phase_status
         runtime["phases"]["image_generation"]["progress"] = progress
         if phase_status == "completed":
-            runtime["phases"]["image_generation"]["finished_at"] = datetime.utcnow()
-        merged = self._merge_book_runtime(book_data, {"capabilities": runtime["capabilities"], "phases": runtime["phases"]})
+            runtime["phases"]["image_generation"]["finished_at"] = datetime.now(
+                timezone.utc
+            )
+        merged = self._merge_book_runtime(
+            book_data,
+            {"capabilities": runtime["capabilities"], "phases": runtime["phases"]},
+        )
         self._update_book(
             book_id,
             {
@@ -702,23 +772,38 @@ class CanonicalBookPipeline:
         )
         return merged
 
-    def _refresh_audio_progress(self, book_id: str, book_data: dict[str, Any]) -> dict[str, Any]:
+    def _refresh_audio_progress(
+        self, book_id: str, book_data: dict[str, Any]
+    ) -> dict[str, Any]:
         audio_segments = [
             doc.to_dict()
-            for doc in self.db.collection("books").document(book_id).collection("audio_segments").stream()
+            for doc in self.db.collection("books")
+            .document(book_id)
+            .collection("audio_segments")
+            .stream()
         ]
-        ready_segment_ids = {segment.get("segment_id") for segment in audio_segments if segment.get("status") in {"ready", "partial"}}
+        ready_segment_ids = {
+            segment.get("segment_id")
+            for segment in audio_segments
+            if segment.get("status") == "ready"
+        }
+        partial_segment_ids = {
+            segment.get("segment_id")
+            for segment in audio_segments
+            if segment.get("status") == "partial"
+        }
+        all_available_ids = ready_segment_ids | partial_segment_ids
         plan = book_data.get("audio_plan") or []
         total_plan = len(plan)
-        starter_present = "starter-01" in ready_segment_ids
+        starter_present = "starter-01" in all_available_ids
         status = CAPABILITY_PENDING
         if starter_present:
             status = CAPABILITY_STARTER_READY
-        if len(ready_segment_ids) > (1 if starter_present else 0):
+        if len(all_available_ids) > (1 if starter_present else 0):
             status = CAPABILITY_PARTIAL
         if total_plan and len(ready_segment_ids) >= total_plan:
             status = CAPABILITY_READY
-        progress = int((len(ready_segment_ids) / total_plan) * 100) if total_plan else 0
+        progress = int((len(all_available_ids) / total_plan) * 100) if total_plan else 0
         phase_status = "pending"
         if status in {CAPABILITY_STARTER_READY, CAPABILITY_PARTIAL, CAPABILITY_READY}:
             phase_status = "running"
@@ -726,13 +811,22 @@ class CanonicalBookPipeline:
             runtime = self._book_runtime(book_data)
             runtime["phases"]["audio_starter"]["status"] = "completed"
             runtime["phases"]["audio_starter"]["progress"] = 100
-            runtime["phases"]["audio_starter"]["finished_at"] = datetime.utcnow()
+            runtime["phases"]["audio_starter"]["finished_at"] = datetime.now(
+                timezone.utc
+            )
         else:
             runtime = self._book_runtime(book_data)
-        runtime["phases"]["audio_backfill"]["status"] = "completed" if total_plan and len(ready_segment_ids) >= total_plan else phase_status
+        runtime["phases"]["audio_backfill"]["status"] = (
+            "completed"
+            if total_plan and len(ready_segment_ids) >= total_plan
+            else phase_status
+        )
         runtime["phases"]["audio_backfill"]["progress"] = progress
         runtime["capabilities"]["audio"] = status
-        merged = self._merge_book_runtime(book_data, {"capabilities": runtime["capabilities"], "phases": runtime["phases"]})
+        merged = self._merge_book_runtime(
+            book_data,
+            {"capabilities": runtime["capabilities"], "phases": runtime["phases"]},
+        )
         self._update_book(
             book_id,
             {
@@ -745,7 +839,9 @@ class CanonicalBookPipeline:
         )
         return merged
 
-    def _extract_pages(self, pdf_path: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    def _extract_pages(
+        self, pdf_path: str
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         doc = fitz.open(pdf_path)
         pages: list[dict[str, Any]] = []
         metadata = doc.metadata or {}
@@ -776,15 +872,22 @@ class CanonicalBookPipeline:
         chapters: list[dict[str, Any]] = []
         current_group: list[dict[str, Any]] = []
         chapter_index = 1
-        heading_pattern = re.compile(r"^\s*(chapter|prologue|epilogue)\b[:\s-]*([A-Za-z0-9\s,'-]{0,80})", re.IGNORECASE)
+        heading_pattern = re.compile(
+            r"^\s*(chapter|prologue|epilogue)\b[:\s-]*([A-Za-z0-9\s,'-]{0,80})",
+            re.IGNORECASE,
+        )
 
-        def flush_group(group: list[dict[str, Any]], explicit_title: Optional[str] = None) -> None:
+        def flush_group(
+            group: list[dict[str, Any]], explicit_title: Optional[str] = None
+        ) -> None:
             nonlocal chapter_index
             if not group:
                 return
             start_page = group[0]["page_number"]
             end_page = group[-1]["page_number"]
-            combined = "\n\n".join(page["text_content"] for page in group if page["text_content"])
+            combined = "\n\n".join(
+                page["text_content"] for page in group if page["text_content"]
+            )
             title = explicit_title or f"Chapter {chapter_index}"
             chapters.append(
                 {
@@ -868,7 +971,9 @@ class CanonicalBookPipeline:
             )
         return characters
 
-    def _scene_participants(self, text: str, characters: list[dict[str, Any]]) -> list[str]:
+    def _scene_participants(
+        self, text: str, characters: list[dict[str, Any]]
+    ) -> list[str]:
         participants = []
         lowered = text.lower()
         for character in characters:
@@ -890,7 +995,9 @@ class CanonicalBookPipeline:
                 for number in range(chapter["page_start"], chapter["page_end"] + 1)
                 if number in page_map
             ]
-            chapter_text = "\n\n".join(page["text_content"] for page in chapter_pages if page["text_content"])
+            chapter_text = "\n\n".join(
+                page["text_content"] for page in chapter_pages if page["text_content"]
+            )
             scenes.append(
                 {
                     "scene_id": f"scene-{chapter['chapter_number']:03d}",
@@ -915,7 +1022,9 @@ class CanonicalBookPipeline:
         scenes: list[dict[str, Any]],
         characters: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
-        character_map = {character["character_id"]: character for character in characters}
+        character_map = {
+            character["character_id"]: character for character in characters
+        }
         states: list[dict[str, Any]] = []
         for scene in scenes:
             states.append(
@@ -924,12 +1033,16 @@ class CanonicalBookPipeline:
                     "scene_id": scene["scene_id"],
                     "mood": scene["emotional_tone"],
                     "time_of_day": scene["continuity_state"]["time_of_day"],
-                    "location_occupancy": scene["continuity_state"]["location_occupancy"],
+                    "location_occupancy": scene["continuity_state"][
+                        "location_occupancy"
+                    ],
                     "important_props": scene["continuity_state"]["important_props"],
                     "character_states": [
                         {
                             "character_id": participant,
-                            "name": character_map.get(participant, {}).get("primary_name", participant),
+                            "name": character_map.get(participant, {}).get(
+                                "primary_name", participant
+                            ),
                             "clothing": "scene-appropriate attire",
                             "expression": scene["emotional_tone"],
                             "posture": "story-consistent",
@@ -1002,7 +1115,9 @@ class CanonicalBookPipeline:
 
             for index, match in enumerate(dialogue_matches, start=1):
                 dialogue_text = match.group(1).strip()
-                speaker_id, confidence = self._speaker_for_dialogue(page_text[: match.end() + 80], characters)
+                speaker_id, confidence = self._speaker_for_dialogue(
+                    page_text[: match.end() + 80], characters
+                )
                 segments.append(
                     {
                         "segment_id": f"dialogue-{page['page_number']:04d}-{index:02d}",
@@ -1102,29 +1217,80 @@ class CanonicalBookPipeline:
         palette = "warm neutrals with restrained cinematic contrast"
         era_feel = "contemporary literary"
         audience = "adult"
-        if any(token in combined for token in ["spaceship", "starship", "galaxy", "robot", "android", "planet", "cyber", "future", "laboratory"]):
+        if any(
+            token in combined
+            for token in [
+                "spaceship",
+                "starship",
+                "galaxy",
+                "robot",
+                "android",
+                "planet",
+                "cyber",
+                "future",
+                "laboratory",
+            ]
+        ):
             style_key = "sci_fi"
             medium = "cinematic concept art"
             palette = "electric cyan, deep indigo, silver highlights"
             era_feel = "futurist speculative"
-        elif any(token in combined for token in ["academy", "professor", "library", "manuscript", "ivy", "latin", "lecture", "campus"]):
+        elif any(
+            token in combined
+            for token in [
+                "academy",
+                "professor",
+                "library",
+                "manuscript",
+                "ivy",
+                "latin",
+                "lecture",
+                "campus",
+            ]
+        ):
             style_key = "dark_academia"
             medium = "painterly oil illustration"
             palette = "sepia, oxblood, candlelit amber, muted forest green"
             era_feel = "scholarly gothic"
-        elif any(token in combined for token in ["mr.", "mrs.", "countess", "manor", "letter", "drawing room", "carriage", "estate"]):
+        elif any(
+            token in combined
+            for token in [
+                "mr.",
+                "mrs.",
+                "countess",
+                "manor",
+                "letter",
+                "drawing room",
+                "carriage",
+                "estate",
+            ]
+        ):
             style_key = "classic"
             medium = "ink-and-wash book plate illustration"
             palette = "black ink, parchment cream, soft sepia wash"
             era_feel = "classic literary"
-        elif any(token in combined for token in ["little ", "fairy", "bedtime", "rabbit", "child", "children", "princess", "magic forest"]):
+        elif any(
+            token in combined
+            for token in [
+                "little ",
+                "fairy",
+                "bedtime",
+                "rabbit",
+                "child",
+                "children",
+                "princess",
+                "magic forest",
+            ]
+        ):
             style_key = "children"
             medium = "watercolor storybook illustration"
             palette = "soft pastel, sunlit primaries, friendly contrast"
             era_feel = "timeless storybook"
             audience = "children"
 
-        dominant_tones = [scene.get("emotional_tone", "reflective") for scene in scenes[:6]]
+        dominant_tones = [
+            scene.get("emotional_tone", "reflective") for scene in scenes[:6]
+        ]
         return {
             "style_key": style_key,
             "medium": medium,
@@ -1150,9 +1316,14 @@ class CanonicalBookPipeline:
         participants = scene.get("participants") or []
         if participants:
             score += min(0.25, 0.08 * len(participants))
-        if any((characters_by_id.get(participant) or {}).get("importance_rank", 99) <= 2 for participant in participants):
+        if any(
+            (characters_by_id.get(participant) or {}).get("importance_rank", 99) <= 2
+            for participant in participants
+        ):
             score += 0.2
-        page_span = max(1, int(scene.get("page_end", 0)) - int(scene.get("page_start", 0)) + 1)
+        page_span = max(
+            1, int(scene.get("page_end", 0)) - int(scene.get("page_start", 0)) + 1
+        )
         score += min(0.15, page_span * 0.03)
         return min(score, 1.0)
 
@@ -1169,12 +1340,17 @@ class CanonicalBookPipeline:
             return style_bible, []
 
         page_map = {page["page_number"]: page for page in pages}
-        characters_by_id = {character["character_id"]: character for character in characters}
+        characters_by_id = {
+            character["character_id"]: character for character in characters
+        }
         scene_candidates: list[dict[str, Any]] = []
         for scene in scenes:
             anchor_page = max(
                 int(scene["page_start"]),
-                min(int(scene["page_end"]), int((scene["page_start"] + scene["page_end"]) / 2)),
+                min(
+                    int(scene["page_end"]),
+                    int((scene["page_start"] + scene["page_end"]) / 2),
+                ),
             )
             page = page_map.get(anchor_page) or page_map.get(int(scene["page_start"]))
             if not page:
@@ -1183,8 +1359,12 @@ class CanonicalBookPipeline:
             paragraph_count = len(page.get("paragraphs") or [])
             insert_after = 0
             if paragraph_count > 1:
-                insert_after = min(paragraph_count - 1, max(0, paragraph_count // 2 - 1))
-            layout = IMAGE_LAYOUT_HERO if importance_score >= 0.82 else IMAGE_LAYOUT_INLINE
+                insert_after = min(
+                    paragraph_count - 1, max(0, paragraph_count // 2 - 1)
+                )
+            layout = (
+                IMAGE_LAYOUT_HERO if importance_score >= 0.82 else IMAGE_LAYOUT_INLINE
+            )
             if layout == IMAGE_LAYOUT_HERO:
                 insert_after = 0
             previous_page = page_map.get(anchor_page - 1, {})
@@ -1211,9 +1391,13 @@ class CanonicalBookPipeline:
                     "placement_mode": "between_paragraphs",
                     "layout": layout,
                     "importance_score": round(importance_score, 3),
-                    "priority": "high" if layout == IMAGE_LAYOUT_HERO or importance_score >= 0.72 else "normal",
+                    "priority": "high"
+                    if layout == IMAGE_LAYOUT_HERO or importance_score >= 0.72
+                    else "normal",
                     "surrounding_context": surrounding_context,
-                    "prompt_focus": safe_sentence_excerpt(page.get("text_content", ""), 280),
+                    "prompt_focus": safe_sentence_excerpt(
+                        page.get("text_content", ""), 280
+                    ),
                 }
             )
 
@@ -1227,7 +1411,10 @@ class CanonicalBookPipeline:
         for candidate in scene_candidates:
             if len(selected) >= image_budget:
                 break
-            if any(abs(candidate["page_anchor"] - page_number) < 4 for page_number in used_pages):
+            if any(
+                abs(candidate["page_anchor"] - page_number) < 4
+                for page_number in used_pages
+            ):
                 continue
             selected.append(candidate)
             used_pages.add(candidate["page_anchor"])
@@ -1235,9 +1422,11 @@ class CanonicalBookPipeline:
         return style_bible, selected
 
     def _acquire_image_generation_slot(self) -> float:
-        limiter_ref = self.db.collection(IMAGE_RATE_LIMIT_COLLECTION).document("global_image_generation")
+        limiter_ref = self.db.collection(IMAGE_RATE_LIMIT_COLLECTION).document(
+            "global_image_generation"
+        )
         transaction = self.db.transaction()
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
 
         @g_firestore.transactional
         def _claim(txn):
@@ -1272,7 +1461,11 @@ class CanonicalBookPipeline:
         visual_style: dict[str, Any],
         image_plan: dict[str, Any],
     ) -> dict[str, Any]:
-        participants = [character_lookup[item]["primary_name"] for item in scene["participants"] if item in character_lookup]
+        participants = [
+            character_lookup[item]["primary_name"]
+            for item in scene["participants"]
+            if item in character_lookup
+        ]
         absent = [
             character["primary_name"]
             for character in character_lookup.values()
@@ -1318,7 +1511,9 @@ class CanonicalBookPipeline:
             "tone": scene["emotional_tone"],
             "location": scene["location"],
             "layout": image_plan.get("layout", IMAGE_LAYOUT_INLINE),
-            "aspect_ratio": "3:4" if image_plan.get("layout") == IMAGE_LAYOUT_HERO else "16:9",
+            "aspect_ratio": "3:4"
+            if image_plan.get("layout") == IMAGE_LAYOUT_HERO
+            else "16:9",
             "style_bible": visual_style,
         }
 
@@ -1343,7 +1538,7 @@ class CanonicalBookPipeline:
             "status": "prompt_ready",
             "prompt_pack": prompt_pack,
             "image_url": None,
-            "created_at": datetime.utcnow(),
+            "created_at": datetime.now(timezone.utc),
         }
         try:
             wait_seconds = self._acquire_image_generation_slot()
@@ -1364,14 +1559,18 @@ class CanonicalBookPipeline:
             asset["error"] = str(exc)
         return asset
 
-    def _page_batches(self, pages: list[dict[str, Any]], size: int) -> list[list[dict[str, Any]]]:
+    def _page_batches(
+        self, pages: list[dict[str, Any]], size: int
+    ) -> list[list[dict[str, Any]]]:
         return [pages[index : index + size] for index in range(0, len(pages), size)]
 
     def _hash_index(self, seed: str, pool_size: int) -> int:
         digest = hashlib.sha256(seed.encode("utf-8")).hexdigest()
         return int(digest[:8], 16) % pool_size
 
-    def _pick_voice(self, seed: str, pool: list[str], reserved: set[str] | None = None) -> str:
+    def _pick_voice(
+        self, seed: str, pool: list[str], reserved: set[str] | None = None
+    ) -> str:
         reserved = reserved or set()
         start = self._hash_index(seed, len(pool))
         for offset in range(len(pool)):
@@ -1424,7 +1623,9 @@ class CanonicalBookPipeline:
             reserved_voices.add(voice_name)
             rebuilt_characters[character_id] = {
                 "speaker_id": character_id,
-                "speaker_label": profile.get("primary_name", character_id.replace("-", " ").title()),
+                "speaker_label": profile.get(
+                    "primary_name", character_id.replace("-", " ").title()
+                ),
                 "voice_name": voice_name,
                 "voice_role": "character",
             }
@@ -1479,7 +1680,9 @@ class CanonicalBookPipeline:
         if voice_role == "narrator":
             style.append("Treat this as descriptive prose from the primary narrator.")
         else:
-            style.append(f"Treat this as dialogue spoken by {speaker_label} in character.")
+            style.append(
+                f"Treat this as dialogue spoken by {speaker_label} in character."
+            )
         if tone != "reflective":
             style.append(f"Emotional color: {tone}.")
         style.append("Passage:")
@@ -1519,7 +1722,11 @@ class CanonicalBookPipeline:
 
         inline_data = None
         for candidate in response.candidates or []:
-            for part in (candidate.content.parts if candidate.content and candidate.content.parts else []):
+            for part in (
+                candidate.content.parts
+                if candidate.content and candidate.content.parts
+                else []
+            ):
                 if part.inline_data and part.inline_data.data:
                     inline_data = part.inline_data
                     break
@@ -1541,13 +1748,22 @@ class CanonicalBookPipeline:
     ) -> bool:
         if not segments:
             return False
-        if book_data.get("audio_engine") != AUDIO_ENGINE or book_data.get("audio_version") != AUDIO_VERSION:
+        if (
+            book_data.get("audio_engine") != AUDIO_ENGINE
+            or book_data.get("audio_version") != AUDIO_VERSION
+        ):
             return True
         for segment in segments:
-            if segment.get("audio_engine") != AUDIO_ENGINE or segment.get("audio_version") != AUDIO_VERSION:
+            if (
+                segment.get("audio_engine") != AUDIO_ENGINE
+                or segment.get("audio_version") != AUDIO_VERSION
+            ):
                 return True
             for part in segment.get("parts", []):
-                if part.get("audio_engine") != AUDIO_ENGINE or part.get("audio_version") != AUDIO_VERSION:
+                if (
+                    part.get("audio_engine") != AUDIO_ENGINE
+                    or part.get("audio_version") != AUDIO_VERSION
+                ):
                     return True
         return False
 
@@ -1565,7 +1781,9 @@ class CanonicalBookPipeline:
         book_ref,
         book_data: dict[str, Any],
     ) -> tuple[dict[str, Any], bool]:
-        segments = [doc.to_dict() for doc in book_ref.collection("audio_segments").stream()]
+        segments = [
+            doc.to_dict() for doc in book_ref.collection("audio_segments").stream()
+        ]
         if not self._audio_manifest_needs_reset(book_data, segments):
             return book_data, False
 
@@ -1576,7 +1794,7 @@ class CanonicalBookPipeline:
             "audio_generation_started": False,
             "audio_generated_at": None,
             "audio_reset_required": True,
-            "audio_reset_at": datetime.utcnow(),
+            "audio_reset_at": datetime.now(timezone.utc),
             "audio_engine": AUDIO_ENGINE,
             "audio_version": AUDIO_VERSION,
             "audio_language": AUDIO_LANGUAGE,
@@ -1591,7 +1809,7 @@ class CanonicalBookPipeline:
                 "audio_generation_started": False,
                 "audio_generated_at": None,
                 "audio_reset_required": True,
-                "audio_reset_at": datetime.utcnow(),
+                "audio_reset_at": datetime.now(timezone.utc),
                 "audio_engine": AUDIO_ENGINE,
                 "audio_version": AUDIO_VERSION,
                 "audio_language": AUDIO_LANGUAGE,
@@ -1624,7 +1842,14 @@ class CanonicalBookPipeline:
                 speaker_id = "narrator"
                 confidence = 1.0
                 if block["kind"] == "dialogue" and page_dialogues:
-                    matched = next((item for item in page_dialogues if item["text"] in block["text"]), page_dialogues[0])
+                    matched = next(
+                        (
+                            item
+                            for item in page_dialogues
+                            if item["text"] in block["text"]
+                        ),
+                        page_dialogues[0],
+                    )
                     speaker_id = matched["speaker_id"]
                     confidence = matched["speaker_confidence"]
                     if confidence < 0.6:
@@ -1639,7 +1864,12 @@ class CanonicalBookPipeline:
                     "part_id": f"part-{page['page_number']:04d}-{block_index:02d}",
                     "page_number": page["page_number"],
                     "speaker_id": cast_entry.get("speaker_id", speaker_id),
-                    "speaker_label": cast_entry.get("speaker_label", character_map.get(speaker_id, {}).get("primary_name", "Narrator")),
+                    "speaker_label": cast_entry.get(
+                        "speaker_label",
+                        character_map.get(speaker_id, {}).get(
+                            "primary_name", "Narrator"
+                        ),
+                    ),
                     "speaker_confidence": confidence,
                     "voice_name": cast_entry.get("voice_name"),
                     "voice_role": cast_entry.get("voice_role", "narrator"),
@@ -1675,14 +1905,16 @@ class CanonicalBookPipeline:
             "page_start": min(page_numbers),
             "page_end": max(page_numbers),
             "is_starter": starter,
-            "status": "ready" if parts and all(part["status"] == "ready" for part in parts) else "partial",
+            "status": "ready"
+            if parts and all(part["status"] == "ready" for part in parts)
+            else "partial",
             "script_preview": safe_sentence_excerpt(combined_text, 220),
             "parts": parts,
             "audio_engine": AUDIO_ENGINE,
             "audio_version": AUDIO_VERSION,
             "language": AUDIO_LANGUAGE,
             "voice_cast_version": AUDIO_VERSION,
-            "created_at": datetime.utcnow(),
+            "created_at": datetime.now(timezone.utc),
         }
 
     async def ensure_book_processing(self, book_id: str) -> Optional[dict[str, Any]]:
@@ -1704,7 +1936,10 @@ class CanonicalBookPipeline:
         if not book_doc.exists:
             return []
         book_data = book_doc.to_dict()
-        existing_segments = [segment.to_dict() for segment in book_ref.collection("audio_segments").stream()]
+        existing_segments = [
+            segment.to_dict()
+            for segment in book_ref.collection("audio_segments").stream()
+        ]
         existing_ids = {segment["segment_id"] for segment in existing_segments}
         return self.enqueue_audio_backfill_jobs(
             book_id,
@@ -1735,9 +1970,13 @@ class CanonicalBookPipeline:
             elif claimed["job_type"] == JOB_TYPE_IMAGE:
                 await self._run_image_job(book_ref, book_data, claimed)
             elif claimed["job_type"] == JOB_TYPE_AUDIO_STARTER:
-                await self._run_audio_job(book_ref, book_data, claimed, starter_only=True)
+                await self._run_audio_job(
+                    book_ref, book_data, claimed, starter_only=True
+                )
             elif claimed["job_type"] == JOB_TYPE_AUDIO_BACKFILL:
-                await self._run_audio_job(book_ref, book_data, claimed, starter_only=False)
+                await self._run_audio_job(
+                    book_ref, book_data, claimed, starter_only=False
+                )
             else:
                 raise RuntimeError(f"Unsupported job type: {claimed['job_type']}")
             self._complete_job(job_id)
@@ -1765,7 +2004,10 @@ class CanonicalBookPipeline:
                 refreshed_runtime["phases"]["image_generation"]["error"] = str(exc)
                 merged = self._merge_book_runtime(
                     refreshed,
-                    {"capabilities": refreshed_runtime["capabilities"], "phases": refreshed_runtime["phases"]},
+                    {
+                        "capabilities": refreshed_runtime["capabilities"],
+                        "phases": refreshed_runtime["phases"],
+                    },
                 )
                 self._update_book(
                     claimed["book_id"],
@@ -1779,7 +2021,9 @@ class CanonicalBookPipeline:
             self._refresh_job_projection(claimed["book_id"])
             raise
 
-    async def _run_ingest_job(self, book_ref, book_data: dict[str, Any], job: dict[str, Any]) -> None:
+    async def _run_ingest_job(
+        self, book_ref, book_data: dict[str, Any], job: dict[str, Any]
+    ) -> None:
         book_id = job["book_id"]
         artifact_version = job["artifact_version"]
         pdf_path = book_data.get("pdf_storage_path")
@@ -1794,8 +2038,12 @@ class CanonicalBookPipeline:
                 "lifecycle_status": "ingesting",
             },
         )
-        merged = self._set_phase_state(book_id, merged, JOB_TYPE_INGEST, "running", progress=0)
-        chunks, extracted_metadata = self._extract_pages_in_chunks(pdf_path, PAGE_CHUNK_SIZE)
+        merged = self._set_phase_state(
+            book_id, merged, JOB_TYPE_INGEST, "running", progress=0
+        )
+        chunks, extracted_metadata = self._extract_pages_in_chunks(
+            pdf_path, PAGE_CHUNK_SIZE
+        )
         total_pages = extracted_metadata.get("page_count", 0)
         visible_pages = 0
         for chunk in chunks:
@@ -1806,8 +2054,12 @@ class CanonicalBookPipeline:
             runtime = self._book_runtime(merged)
             runtime["capabilities"]["read"] = CAPABILITY_READY
             update_payload = {
-                "title": book_data.get("title") or extracted_metadata.get("title") or "Untitled",
-                "author": book_data.get("author") or extracted_metadata.get("author") or "Unknown Author",
+                "title": book_data.get("title")
+                or extracted_metadata.get("title")
+                or "Untitled",
+                "author": book_data.get("author")
+                or extracted_metadata.get("author")
+                or "Unknown Author",
                 "page_count": total_pages,
                 "visible_page_count": visible_pages,
                 "reader_ready": True,
@@ -1837,11 +2089,13 @@ class CanonicalBookPipeline:
                     "artifact_version": artifact_version,
                 },
             )
-        merged = self._set_phase_state(book_id, merged, JOB_TYPE_INGEST, "completed", progress=100)
+        merged = self._set_phase_state(
+            book_id, merged, JOB_TYPE_INGEST, "completed", progress=100
+        )
         self._update_book(
             book_id,
             {
-                "processed_at": datetime.utcnow(),
+                "processed_at": datetime.now(timezone.utc),
                 "feature_state": merged["feature_state"],
                 "status": merged["status"],
                 "lifecycle_status": merged["lifecycle_status"],
@@ -1849,11 +2103,18 @@ class CanonicalBookPipeline:
         )
         self.enqueue_reader_index_job(book_id, artifact_version, job["job_id"])
 
-    async def _run_reader_index_job(self, book_ref, book_data: dict[str, Any], job: dict[str, Any]) -> None:
+    async def _run_reader_index_job(
+        self, book_ref, book_data: dict[str, Any], job: dict[str, Any]
+    ) -> None:
         book_id = job["book_id"]
         artifact_version = job["artifact_version"]
-        merged = self._set_phase_state(book_id, book_data, JOB_TYPE_READER_INDEX, "running", progress=0)
-        pages = [page.to_dict() for page in book_ref.collection("pages").order_by("page_number").stream()]
+        merged = self._set_phase_state(
+            book_id, book_data, JOB_TYPE_READER_INDEX, "running", progress=0
+        )
+        pages = [
+            page.to_dict()
+            for page in book_ref.collection("pages").order_by("page_number").stream()
+        ]
         if not pages:
             raise RuntimeError("No pages extracted for reader indexing.")
         chapters = self._build_chapters(pages)
@@ -1868,14 +2129,20 @@ class CanonicalBookPipeline:
             page["artifact_version"] = artifact_version
         self._upsert_collection_items(book_ref, "pages", pages, "page_id")
         self._replace_collection(book_ref, "chapters", chapters, "chapter_id")
-        self._replace_collection(book_ref, "dialogue_segments", dialogue_segments, "segment_id")
+        self._replace_collection(
+            book_ref, "dialogue_segments", dialogue_segments, "segment_id"
+        )
         self._replace_collection(book_ref, "characters", characters, "character_id")
         self._replace_collection(book_ref, "scenes", scenes, "scene_id")
         self._replace_collection(book_ref, "story_states", story_states, "state_id")
-        self._replace_collection(book_ref, "glossary_contexts", glossary_contexts, "context_id")
+        self._replace_collection(
+            book_ref, "glossary_contexts", glossary_contexts, "context_id"
+        )
         self._replace_collection(book_ref, "chat_index", chat_index, "entry_id")
         character_lookup = {item["character_id"]: item for item in characters}
-        voice_cast = self._build_voice_cast(book_id, character_lookup, book_data.get("voice_cast"))
+        voice_cast = self._build_voice_cast(
+            book_id, character_lookup, book_data.get("voice_cast")
+        )
         visual_style_bible, image_plan = self._select_image_plan(
             book_data.get("title", "Untitled"),
             pages,
@@ -1898,7 +2165,9 @@ class CanonicalBookPipeline:
                 "capabilities": runtime["capabilities"],
             },
         )
-        merged = self._set_phase_state(book_id, merged, JOB_TYPE_READER_INDEX, "completed", progress=100)
+        merged = self._set_phase_state(
+            book_id, merged, JOB_TYPE_READER_INDEX, "completed", progress=100
+        )
         self._update_book(
             book_id,
             {
@@ -1922,7 +2191,9 @@ class CanonicalBookPipeline:
         self.enqueue_image_jobs(book_id, artifact_version, image_plan, job["job_id"])
         self.enqueue_audio_starter_job(book_id, artifact_version, job["job_id"])
 
-    async def _run_image_job(self, book_ref, book_data: dict[str, Any], job: dict[str, Any]) -> None:
+    async def _run_image_job(
+        self, book_ref, book_data: dict[str, Any], job: dict[str, Any]
+    ) -> None:
         image_plan = job.get("payload", {}).get("image_plan") or {}
         scene_id = image_plan.get("scene_id")
         if not scene_id:
@@ -1937,7 +2208,9 @@ class CanonicalBookPipeline:
             if data.get("scene_id") == scene_id:
                 scene_state = data
                 break
-        characters = [doc.to_dict() for doc in book_ref.collection("characters").stream()]
+        characters = [
+            doc.to_dict() for doc in book_ref.collection("characters").stream()
+        ]
         character_lookup = {item["character_id"]: item for item in characters}
         prompt_pack = self._compose_image_prompt(
             scene,
@@ -1946,21 +2219,52 @@ class CanonicalBookPipeline:
             book_data.get("visual_style_bible") or {},
             image_plan,
         )
-        asset = await self._generate_image_asset(job["book_id"], scene, prompt_pack, image_plan)
+        asset = await self._generate_image_asset(
+            job["book_id"], scene, prompt_pack, image_plan
+        )
         asset["artifact_version"] = job["artifact_version"]
-        book_ref.collection("image_assets").document(asset["asset_id"]).set(asset, merge=True)
+        book_ref.collection("image_assets").document(asset["asset_id"]).set(
+            asset, merge=True
+        )
         self._refresh_image_progress(job["book_id"], book_ref.get().to_dict())
 
-    async def _run_audio_job(self, book_ref, book_data: dict[str, Any], job: dict[str, Any], *, starter_only: bool) -> None:
+    async def _run_audio_job(
+        self,
+        book_ref,
+        book_data: dict[str, Any],
+        job: dict[str, Any],
+        *,
+        starter_only: bool,
+    ) -> None:
         book_id = job["book_id"]
-        book_data, _ = self.invalidate_legacy_audio_if_needed(book_id, book_ref, book_data)
-        pages = [page.to_dict() for page in book_ref.collection("pages").order_by("page_number").stream()]
-        chapters = [chapter.to_dict() for chapter in book_ref.collection("chapters").order_by("chapter_number").stream()]
-        characters = [character.to_dict() for character in book_ref.collection("characters").stream()]
-        dialogue_segments = [segment.to_dict() for segment in book_ref.collection("dialogue_segments").stream()]
+        book_data, _ = self.invalidate_legacy_audio_if_needed(
+            book_id, book_ref, book_data
+        )
+        pages = [
+            page.to_dict()
+            for page in book_ref.collection("pages").order_by("page_number").stream()
+        ]
+        chapters = [
+            chapter.to_dict()
+            for chapter in book_ref.collection("chapters")
+            .order_by("chapter_number")
+            .stream()
+        ]
+        characters = [
+            character.to_dict()
+            for character in book_ref.collection("characters").stream()
+        ]
+        dialogue_segments = [
+            segment.to_dict()
+            for segment in book_ref.collection("dialogue_segments").stream()
+        ]
         scenes = [scene.to_dict() for scene in book_ref.collection("scenes").stream()]
-        character_lookup = {character["character_id"]: character for character in characters}
-        voice_cast = self._build_voice_cast(book_id, character_lookup, book_data.get("voice_cast"))
+        character_lookup = {
+            character["character_id"]: character for character in characters
+        }
+        voice_cast = self._build_voice_cast(
+            book_id, character_lookup, book_data.get("voice_cast")
+        )
         dialogue_lookup: dict[int, list[dict[str, Any]]] = {}
         for segment in dialogue_segments:
             dialogue_lookup.setdefault(segment["page_number"], []).append(segment)
@@ -1976,14 +2280,24 @@ class CanonicalBookPipeline:
             for page in pages
         }
         plan = book_data.get("audio_plan") or self._build_audio_plan(pages, chapters)
-        target_segment = plan[0] if starter_only else self._get_plan_segment(book_data, job.get("payload", {}).get("segment_id", ""))
+        target_segment = (
+            plan[0]
+            if starter_only
+            else self._get_plan_segment(
+                book_data, job.get("payload", {}).get("segment_id", "")
+            )
+        )
         if not target_segment:
             return
         segment_id = target_segment["segment_id"]
         if book_ref.collection("audio_segments").document(segment_id).get().exists:
             self._refresh_audio_progress(book_id, book_ref.get().to_dict())
             return
-        segment_pages = [page for page in pages if page["page_number"] in set(target_segment["page_numbers"])]
+        segment_pages = [
+            page
+            for page in pages
+            if page["page_number"] in set(target_segment["page_numbers"])
+        ]
         if not segment_pages:
             raise RuntimeError(f"Missing pages for audio segment {segment_id}")
         segment = await self._generate_audio_segment(
@@ -1997,12 +2311,14 @@ class CanonicalBookPipeline:
             tone_lookup,
             bool(target_segment.get("is_starter")),
         )
-        book_ref.collection("audio_segments").document(segment_id).set(segment, merge=True)
+        book_ref.collection("audio_segments").document(segment_id).set(
+            segment, merge=True
+        )
         self._update_book(
             book_id,
             {
                 "audio_generation_started": True,
-                "audio_generated_at": datetime.utcnow(),
+                "audio_generated_at": datetime.now(timezone.utc),
                 "audio_reset_required": False,
                 "voice_cast": voice_cast,
             },

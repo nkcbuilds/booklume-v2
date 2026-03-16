@@ -10,6 +10,10 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 describe('config – resolveApiUrl', () => {
     const originalEnv = { ...import.meta.env };
 
+    beforeEach(() => {
+        vi.resetModules();
+    });
+
     afterEach(() => {
         // Restore the original env after each test.
         Object.keys(import.meta.env).forEach((key) => {

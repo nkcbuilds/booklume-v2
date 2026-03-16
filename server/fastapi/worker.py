@@ -39,7 +39,12 @@ app = FastAPI(
 
 
 def verify_pipeline_request(request: Request) -> None:
-    if PIPELINE_PUSH_TOKEN and request.headers.get("x-pipeline-token") != PIPELINE_PUSH_TOKEN:
+    if not PIPELINE_PUSH_TOKEN:
+        raise HTTPException(
+            status_code=503,
+            detail="Pipeline push token not configured",
+        )
+    if request.headers.get("x-pipeline-token") != PIPELINE_PUSH_TOKEN:
         raise HTTPException(status_code=401, detail="Invalid pipeline token")
 
 
@@ -69,7 +74,10 @@ async def process_pipeline_pubsub(request: Request):
     data = message.get("data")
     if not data:
         raise HTTPException(status_code=400, detail="Missing Pub/Sub message data")
-    decoded = json.loads(base64.b64decode(data).decode("utf-8"))
+    try:
+        decoded = json.loads(base64.b64decode(data).decode("utf-8"))
+    except (base64.binascii.Error, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise HTTPException(status_code=400, detail=f"Malformed Pub/Sub payload: {exc}")
     job_id = decoded.get("job_id")
     if not job_id:
         raise HTTPException(status_code=400, detail="Missing job_id")

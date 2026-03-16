@@ -9,7 +9,8 @@
  */
 
 function resolveApiUrl(): string {
-    const explicit = import.meta.env.VITE_FASTAPI_URL as string | undefined;
+    const raw = import.meta.env.VITE_FASTAPI_URL as string | undefined;
+    const explicit = raw?.trim().replace(/\/+$/, '');
     if (explicit) return explicit;
 
     if (import.meta.env.DEV) {

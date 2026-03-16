@@ -67,19 +67,30 @@ export function useBooks(): UseBooksReturn {
     }, []);
 
     const deleteBook = useCallback(async (bookId: string) => {
-        // Optimistically remove the book from UI.
-        const previousBooks = books;
-        setBooks(prev => prev.filter(b => b.id !== bookId));
+        // Capture the removed book before filtering so rollback only restores
+        // that single item — avoids clobbering concurrent deletes.
+        let removedBook: Book | undefined;
+        setBooks(prev => {
+            removedBook = prev.find(b => b.id === bookId);
+            return prev.filter(b => b.id !== bookId);
+        });
 
         try {
             await apiDelete(`/api/books/${bookId}`);
         } catch (err) {
-            // Rollback the optimistic removal so the user sees the book again.
-            setBooks(previousBooks);
+            // Rollback only the specific book that was removed.
+            if (removedBook) {
+                const book = removedBook;
+                setBooks(prev => {
+                    // Guard against double-insertion if state changed.
+                    if (prev.some(b => b.id === bookId)) return prev;
+                    return [...prev, book];
+                });
+            }
             // Re-throw so callers (LibraryView) can surface the error to the user.
             throw err;
         }
-    }, [books]);
+    }, []);
 
     useEffect(() => {
         fetchBooks();

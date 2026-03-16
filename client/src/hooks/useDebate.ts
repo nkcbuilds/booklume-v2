@@ -74,6 +74,7 @@ export function useDebate(): UseDebateReturn {
         } catch (err: unknown) {
             const message = err instanceof Error ? err.message : 'Request failed';
             setError(message);
+            setActiveBadge(null);
             // Remove the user message we optimistically added.
             setMessages((prev) => prev.slice(0, -1));
         } finally {

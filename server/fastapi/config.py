@@ -70,7 +70,7 @@ class Settings:
         default_factory=lambda: _optional("GCP_LOCATION", "global")
     )
     firebase_storage_bucket: str = field(
-        default_factory=lambda: _optional("FIREBASE_STORAGE_BUCKET"),
+        default_factory=lambda: _require("FIREBASE_STORAGE_BUCKET"),
     )
 
     # --- Server ---
@@ -93,7 +93,7 @@ class Settings:
         default_factory=lambda: _int("PIPELINE_JOB_LEASE_SECONDS", 900),
     )
     pipeline_inline_dispatch: bool = field(
-        default_factory=lambda: _bool("PIPELINE_INLINE_DISPATCH", True),
+        default_factory=lambda: _bool("PIPELINE_INLINE_DISPATCH", False),
     )
 
 

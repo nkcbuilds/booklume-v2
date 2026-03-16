@@ -1,4 +1,4 @@
-﻿"""
+"""
 Storytopia FastAPI Microservice
 Handles PDF parsing, Gemini 3 integration, and AI features
 """
@@ -12,7 +12,17 @@ from typing import Optional
 from pathlib import Path
 from datetime import datetime, timezone
 
-from fastapi import FastAPI, Depends, HTTPException, status, UploadFile, File, BackgroundTasks, Form, Request
+from fastapi import (
+    FastAPI,
+    Depends,
+    HTTPException,
+    status,
+    UploadFile,
+    File,
+    BackgroundTasks,
+    Form,
+    Request,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.responses import StreamingResponse
@@ -27,7 +37,12 @@ import firebase_admin
 from firebase_admin import credentials, auth, firestore, storage
 
 from services import CanonicalBookPipeline, ReaderAIService
-from services.canonical_pipeline import AUDIO_ENGINE, AUDIO_LANGUAGE, AUDIO_VERSION, PIPELINE_PUSH_TOKEN
+from services.canonical_pipeline import (
+    AUDIO_ENGINE,
+    AUDIO_LANGUAGE,
+    AUDIO_VERSION,
+    PIPELINE_PUSH_TOKEN,
+)
 
 # ============================================
 # Firebase Admin SDK Initialization
@@ -54,7 +69,9 @@ if cred_path and Path(cred_path).exists():
     if STORAGE_BUCKET:
         print(f"? Storage bucket configured: {STORAGE_BUCKET}")
     else:
-        print("?? Storage bucket not configured. Image persistence to Cloud Storage is disabled.")
+        print(
+            "?? Storage bucket not configured. Image persistence to Cloud Storage is disabled."
+        )
 else:
     db = None
     print("??  Firebase credentials not found. Authentication will not work.")
@@ -64,36 +81,38 @@ pipeline_service = CanonicalBookPipeline(db) if db else None
 reader_ai_service = ReaderAIService(db) if db else None
 
 
-def upload_image_to_storage(image_base64: str, book_id: str, page_num: int) -> Optional[str]:
+def upload_image_to_storage(
+    image_base64: str, book_id: str, page_num: int
+) -> Optional[str]:
     """
     Upload a base64 image to Firebase Storage and return the public URL.
-    
+
     Args:
         image_base64: Base64 encoded image data
         book_id: Book identifier
         page_num: Page number
-        
+
     Returns:
         Public URL of the uploaded image, or None if upload fails
     """
     import base64
     from datetime import timedelta
-    
+
     try:
         if not STORAGE_BUCKET:
             print("[STORAGE] ?? Storage bucket not configured")
             return None
-            
+
         bucket = storage.bucket()
         blob_name = f"books/{book_id}/images/page_{page_num}.png"
         blob = bucket.blob(blob_name)
-        
+
         # Decode base64 image
         image_bytes = base64.b64decode(image_base64)
-        
+
         # Upload with content type
         blob.upload_from_string(image_bytes, content_type="image/png")
-        
+
         # Make the blob publicly accessible
         try:
             blob.make_public()
@@ -101,20 +120,27 @@ def upload_image_to_storage(image_base64: str, book_id: str, page_num: int) -> O
             # If uniform bucket-level access is enabled, make_public() fails
             # But the upload succeeded, so we can still return the URL
             # The bucket itself needs to be public for this to work
-            if "Cannot get legacy ACL" in str(e) or "uniform bucket-level access" in str(e).lower():
-                print(f"[STORAGE] ?? Could not set ACL (Uniform Access enabled). Assuming bucket is public.")
+            if (
+                "Cannot get legacy ACL" in str(e)
+                or "uniform bucket-level access" in str(e).lower()
+            ):
+                print(
+                    f"[STORAGE] ?? Could not set ACL (Uniform Access enabled). Assuming bucket is public."
+                )
             else:
                 print(f"[STORAGE] ?? Warning: make_public() failed: {e}")
-        
+
         public_url = blob.public_url
         print(f"[STORAGE] ? Uploaded image for page {page_num}: {blob_name}")
         return public_url
-        
+
     except Exception as e:
         print(f"[STORAGE] ? Failed to upload image: {e}")
         import traceback
+
         traceback.print_exc()
         return None
+
 
 # ============================================
 # FastAPI App
@@ -122,11 +148,15 @@ def upload_image_to_storage(image_base64: str, book_id: str, page_num: int) -> O
 app = FastAPI(
     title="Storytopia FastAPI Service",
     description="Microservice for PDF parsing, Gemini 3, and AI tasks",
-    version="2.0.0"
+    version="2.0.0",
 )
 
 if pipeline_service:
-    app.mount("/runtime", StaticFiles(directory=str(pipeline_service.runtime_dir)), name="runtime")
+    app.mount(
+        "/runtime",
+        StaticFiles(directory=str(pipeline_service.runtime_dir)),
+        name="runtime",
+    )
 
 # CORS Configuration - Must be added first!
 cors_origins = os.getenv("CORS_ORIGINS", "http://localhost:3000,http://localhost:5173")
@@ -148,7 +178,7 @@ security = HTTPBearer()
 
 
 def verify_firebase_token(
-    credentials: HTTPAuthorizationCredentials = Depends(security)
+    credentials: HTTPAuthorizationCredentials = Depends(security),
 ) -> dict:
     """Verify Firebase ID token and return decoded token data."""
     try:
@@ -161,19 +191,18 @@ def verify_firebase_token(
         print("[AUTH] ? Invalid ID token")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid authentication token"
+            detail="Invalid authentication token",
         )
     except auth.ExpiredIdTokenError:
         print("[AUTH] ? Expired ID token")
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Token has expired"
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Token has expired"
         )
     except Exception as e:
         print(f"[AUTH] ? Authentication error: {e}")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=f"Authentication failed: {str(e)}"
+            detail=f"Authentication failed: {str(e)}",
         )
 
 
@@ -194,7 +223,12 @@ def ensure_book_owner(book_id: str, user_id: str):
 
 
 def verify_pipeline_request(request: Request) -> None:
-    if PIPELINE_PUSH_TOKEN and request.headers.get("x-pipeline-token") != PIPELINE_PUSH_TOKEN:
+    if not PIPELINE_PUSH_TOKEN:
+        raise HTTPException(
+            status_code=503,
+            detail="Pipeline push token not configured",
+        )
+    if request.headers.get("x-pipeline-token") != PIPELINE_PUSH_TOKEN:
         raise HTTPException(status_code=401, detail="Invalid pipeline token")
 
 
@@ -368,6 +402,71 @@ class SmartChatResponse(BaseModel):
     answer: str
 
 
+LEGACY_LIFECYCLE_STATUS_MAP = {
+    "fully_enriched": "complete",
+    "ready": "complete",
+    "error": "failed",
+}
+
+
+def normalize_lifecycle_status(
+    lifecycle_status: Optional[str], status_value: Optional[str]
+) -> str:
+    raw = (lifecycle_status or status_value or "uploaded").lower()
+    return LEGACY_LIFECYCLE_STATUS_MAP.get(raw, raw)
+
+
+def derive_feature_state(book_data: dict, capabilities: dict) -> dict:
+    feature_state = dict(book_data.get("feature_state") or {})
+    if feature_state:
+        return feature_state
+
+    return {
+        "reader_ready": capabilities.get("read") == "ready",
+        "analysis_ready": capabilities.get("chat") == "ready",
+        "chat_ready": capabilities.get("chat") == "ready",
+        "images_ready": capabilities.get("images") in {"partial", "ready"},
+        "audio_starter_ready": capabilities.get("audio")
+        in {"starter_ready", "partial", "ready"},
+    }
+
+
+def derive_capabilities(
+    book_data: dict, lifecycle_status: str, image_count: int = 0, audio_count: int = 0
+) -> dict:
+    capabilities = dict(book_data.get("capabilities") or {})
+    if capabilities:
+        return capabilities
+
+    feature_state = book_data.get("feature_state") or {}
+    reader_ready = bool(
+        book_data.get("reader_ready") or feature_state.get("reader_ready")
+    )
+    chat_ready = bool(
+        feature_state.get("chat_ready") or feature_state.get("analysis_ready")
+    )
+    images_ready = bool(feature_state.get("images_ready") or image_count > 0)
+    audio_ready = bool(feature_state.get("audio_starter_ready") or audio_count > 0)
+
+    return {
+        "read": "ready"
+        if (
+            reader_ready
+            or lifecycle_status in {"reader_ready", "enriching", "complete"}
+        )
+        else "pending",
+        "chat": "ready"
+        if (chat_ready or lifecycle_status in {"reader_ready", "enriching", "complete"})
+        else "pending",
+        "images": "ready"
+        if (images_ready or lifecycle_status == "complete")
+        else "pending",
+        "audio": "starter_ready"
+        if (audio_ready and lifecycle_status != "complete")
+        else (
+            "ready" if (audio_ready or lifecycle_status == "complete") else "pending"
+        ),
+    }
 
 
 # ============================================
@@ -376,11 +475,7 @@ class SmartChatResponse(BaseModel):
 @app.get("/health", response_model=HealthResponse)
 async def health_check():
     """Health check endpoint."""
-    return HealthResponse(
-        status="ok",
-        service="fastapi",
-        version="2.0.0"
-    )
+    return HealthResponse(status="ok", service="fastapi", version="2.0.0")
 
 
 @app.get("/api/me", response_model=UserInfo)
@@ -419,15 +514,21 @@ async def create_uploaded_book_record(
 
     final_title = title or metadata.get("title") or file.filename.replace(".pdf", "")
     author = metadata.get("author") or "Unknown Author"
-    pdf_storage_path = pipeline_service.save_uploaded_pdf(book_id, file.filename, content)
+    pdf_storage_path = pipeline_service.save_uploaded_pdf(
+        book_id, file.filename, content
+    )
     sign_in_provider = token.get("firebase", {}).get("sign_in_provider")
-    artifact_version = f"{datetime.utcnow().strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:8]}"
+    artifact_version = (
+        f"{datetime.utcnow().strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:8]}"
+    )
     initial_pipeline_state = pipeline_service.build_initial_book_state()
 
     db.collection("books").document(book_id).set(
         {
             "user_id": user_id,
-            "owner_auth_type": "anonymous" if sign_in_provider == "anonymous" else "registered",
+            "owner_auth_type": "anonymous"
+            if sign_in_provider == "anonymous"
+            else "registered",
             "title": final_title,
             "author": author,
             "page_count": page_count,
@@ -492,23 +593,44 @@ async def get_book_status(
     audio_count = sum(1 for _ in book_ref.collection("audio_segments").stream())
     chapter_count = sum(1 for _ in book_ref.collection("chapters").stream())
     refreshed = book_ref.get().to_dict()
-    active_jobs = pipeline_service.list_active_jobs(book_id) if pipeline_service else refreshed.get("active_jobs", [])
+    active_jobs = (
+        pipeline_service.list_active_jobs(book_id)
+        if pipeline_service
+        else refreshed.get("active_jobs", [])
+    )
     if pipeline_service:
         book_ref.set({"active_jobs": active_jobs}, merge=True)
 
+    lifecycle_status = normalize_lifecycle_status(
+        refreshed.get("lifecycle_status"),
+        refreshed.get("status"),
+    )
+    capabilities = derive_capabilities(
+        refreshed,
+        lifecycle_status,
+        image_count=image_count,
+        audio_count=audio_count,
+    )
+    feature_state = derive_feature_state(refreshed, capabilities)
+    reader_ready = bool(
+        refreshed.get("reader_ready") or feature_state.get("reader_ready")
+    )
+
     return BookStatusResponse(
         book_id=book_id,
-        lifecycle_status=refreshed.get("lifecycle_status", refreshed.get("status", "uploaded")),
-        reader_ready=refreshed.get("reader_ready", False),
+        lifecycle_status=lifecycle_status,
+        reader_ready=reader_ready,
         visible_page_count=refreshed.get("visible_page_count", 0),
         processing_stage=refreshed.get("processing_stage"),
-        processing_stages=refreshed.get("processing_stages", refreshed.get("phases", {})),
+        processing_stages=refreshed.get(
+            "processing_stages", refreshed.get("phases", {})
+        ),
         phases=refreshed.get("phases", {}),
         active_jobs=active_jobs,
         last_error=refreshed.get("last_error"),
-        capabilities=refreshed.get("capabilities", {}),
-        status=refreshed.get("status", refreshed.get("lifecycle_status", "uploaded")),
-        feature_state=refreshed.get("feature_state", {}),
+        capabilities=capabilities,
+        status=lifecycle_status,
+        feature_state=feature_state,
         page_count=refreshed.get("page_count", 0),
         chapters=chapter_count,
         images=image_count,
@@ -522,7 +644,10 @@ async def get_book_images(
     token: dict = Depends(verify_firebase_token),
 ):
     book_ref, _, book_data = ensure_book_owner(book_id, token.get("uid"))
-    assets = [doc.to_dict() for doc in book_ref.collection("image_assets").order_by("page_anchor").stream()]
+    assets = [
+        doc.to_dict()
+        for doc in book_ref.collection("image_assets").order_by("page_anchor").stream()
+    ]
     return ImageAssetsResponse(book_id=book_id, assets=assets)
 
 
@@ -533,11 +658,18 @@ async def get_audio_manifest(
 ):
     book_ref, _, book_data = ensure_book_owner(book_id, token.get("uid"))
     if pipeline_service:
-        book_data, _ = pipeline_service.invalidate_legacy_audio_if_needed(book_id, book_ref, book_data)
-    segments = [doc.to_dict() for doc in book_ref.collection("audio_segments").order_by("page_start").stream()]
+        book_data, _ = pipeline_service.invalidate_legacy_audio_if_needed(
+            book_id, book_ref, book_data
+        )
+    segments = [
+        doc.to_dict()
+        for doc in book_ref.collection("audio_segments").order_by("page_start").stream()
+    ]
     return AudioManifestResponse(
         book_id=book_id,
-        lifecycle_status=book_data.get("lifecycle_status", book_data.get("status", "uploaded")),
+        lifecycle_status=book_data.get(
+            "lifecycle_status", book_data.get("status", "uploaded")
+        ),
         generation_started=book_data.get("audio_generation_started", False),
         audio_engine=book_data.get("audio_engine"),
         audio_version=book_data.get("audio_version"),
@@ -556,7 +688,11 @@ async def generate_audio_manifest(
     if not pipeline_service:
         raise HTTPException(status_code=503, detail="Pipeline service unavailable")
     jobs = await pipeline_service.ensure_remaining_audio(book_id)
-    return {"status": "queued", "jobs_created": len(jobs), "job_ids": [job["job_id"] for job in jobs]}
+    return {
+        "status": "queued",
+        "jobs_created": len(jobs),
+        "job_ids": [job["job_id"] for job in jobs],
+    }
 
 
 @app.get("/api/books/{book_id}/pipeline", response_model=BookPipelineResponse)
@@ -568,7 +704,9 @@ async def get_book_pipeline(
     active_jobs = pipeline_service.list_active_jobs(book_id) if pipeline_service else []
     jobs = []
     if db:
-        for doc in db.collection("pipeline_jobs").where("book_id", "==", book_id).stream():
+        for doc in (
+            db.collection("pipeline_jobs").where("book_id", "==", book_id).stream()
+        ):
             data = doc.to_dict()
             jobs.append(
                 {
@@ -583,13 +721,24 @@ async def get_book_pipeline(
             )
     jobs.sort(key=lambda item: (item.get("job_type") or "", item.get("job_id") or ""))
     refreshed = book_ref.get().to_dict()
+
+    lifecycle_status = normalize_lifecycle_status(
+        refreshed.get("lifecycle_status"),
+        refreshed.get("status"),
+    )
+    capabilities = derive_capabilities(refreshed, lifecycle_status)
+    feature_state = derive_feature_state(refreshed, capabilities)
+    reader_ready = bool(
+        refreshed.get("reader_ready") or feature_state.get("reader_ready")
+    )
+
     return BookPipelineResponse(
         book_id=book_id,
-        lifecycle_status=refreshed.get("lifecycle_status", refreshed.get("status", "uploaded")),
-        reader_ready=refreshed.get("reader_ready", False),
+        lifecycle_status=lifecycle_status,
+        reader_ready=reader_ready,
         visible_page_count=refreshed.get("visible_page_count", 0),
         page_count=refreshed.get("page_count", 0),
-        capabilities=refreshed.get("capabilities", {}),
+        capabilities=capabilities,
         phases=refreshed.get("phases", {}),
         active_jobs=active_jobs,
         last_error=refreshed.get("last_error"),
@@ -597,7 +746,9 @@ async def get_book_pipeline(
     )
 
 
-@app.post("/api/books/{book_id}/selection/explain", response_model=SelectionExplainResponse)
+@app.post(
+    "/api/books/{book_id}/selection/explain", response_model=SelectionExplainResponse
+)
 async def explain_selection(
     book_id: str,
     request: SelectionExplainRequest,
@@ -669,13 +820,17 @@ async def list_books(token: dict = Depends(verify_firebase_token)):
     """List all books for the authenticated user."""
     if not db:
         raise HTTPException(status_code=503, detail="Database not available")
-    
+
     user_id = token.get("uid")
-    
+
     try:
         # Try server-side sorting (requires composite index)
         print(f"[DEBUG] Fetching books for user {user_id} with server-side sort")
-        books_ref = db.collection("books").where("user_id", "==", user_id).order_by("created_at", direction=firestore.Query.DESCENDING)
+        books_ref = (
+            db.collection("books")
+            .where("user_id", "==", user_id)
+            .order_by("created_at", direction=firestore.Query.DESCENDING)
+        )
         docs = list(books_ref.stream())
     except Exception as e:
         print(f"[WARNING] Firestore validation failed (likely missing index): {e}")
@@ -683,61 +838,71 @@ async def list_books(token: dict = Depends(verify_firebase_token)):
         # Fallback: Fetch all for user and sort in memory
         books_ref = db.collection("books").where("user_id", "==", user_id)
         docs = list(books_ref.stream())
+
         # Sort manually
         def get_created_at(d):
             val = d.to_dict().get("created_at")
             # Handle empty
             if not val:
                 return datetime.min.replace(tzinfo=timezone.utc)
-            # Firestore returns datetime with tz, or naive. 
+            # Firestore returns datetime with tz, or naive.
             # If naive, make it UTC to avoid comparison errors if others are aware
             if val.tzinfo is None:
                 return val.replace(tzinfo=timezone.utc)
             return val
-            
+
         docs.sort(key=get_created_at, reverse=True)
 
     books = []
-    
+
     for doc in docs:
         data = doc.to_dict()
-        capabilities = data.get("capabilities", {})
-        books.append({
-            "id": doc.id,
-            "title": data.get("title", "Untitled"),
-            "author": data.get("author", "Unknown"),
-            "page_count": data.get("page_count", 0),
-            "created_at": data.get("created_at").isoformat() if data.get("created_at") else None,
-            "has_cache": data.get("reader_ready", False),
-            "reader_ready": data.get("reader_ready", False),
-            "lifecycle_status": data.get("lifecycle_status", data.get("status", "uploaded")),
-            "status": data.get("status", data.get("lifecycle_status", "uploaded")),
-            "capabilities": capabilities,
-            "feature_state": data.get("feature_state", {}),
-        })
-    
+        lifecycle_status = normalize_lifecycle_status(
+            data.get("lifecycle_status"),
+            data.get("status"),
+        )
+        capabilities = derive_capabilities(data, lifecycle_status)
+        feature_state = derive_feature_state(data, capabilities)
+        reader_ready = bool(
+            data.get("reader_ready") or feature_state.get("reader_ready")
+        )
+        books.append(
+            {
+                "id": doc.id,
+                "title": data.get("title", "Untitled"),
+                "author": data.get("author", "Unknown"),
+                "page_count": data.get("page_count", 0),
+                "created_at": data.get("created_at").isoformat()
+                if data.get("created_at")
+                else None,
+                "has_cache": reader_ready,
+                "reader_ready": reader_ready,
+                "lifecycle_status": lifecycle_status,
+                "status": lifecycle_status,
+                "capabilities": capabilities,
+                "feature_state": feature_state,
+            }
+        )
+
     return {"books": books}
 
 
 @app.delete("/api/books/{book_id}")
-async def delete_book(
-    book_id: str,
-    token: dict = Depends(verify_firebase_token)
-):
+async def delete_book(book_id: str, token: dict = Depends(verify_firebase_token)):
     """Delete a book and its pages."""
     if not db:
         raise HTTPException(status_code=503, detail="Database not available")
-    
+
     user_id = token.get("uid")
     book_ref = db.collection("books").document(book_id)
     book = book_ref.get()
-    
+
     if not book.exists:
         raise HTTPException(status_code=404, detail="Book not found")
-        
+
     if book.to_dict().get("user_id") != user_id:
         raise HTTPException(status_code=403, detail="Access denied")
-    
+
     # Delete canonical subcollections
     for collection_name in [
         "pages",
@@ -755,9 +920,15 @@ async def delete_book(
         for doc in book_ref.collection(collection_name).stream():
             doc.reference.delete()
 
-    for job_doc in db.collection("pipeline_jobs").where("book_id", "==", book_id).stream():
+    # Cancel active pipeline jobs before deletion so claimed workers notice.
+    for job_doc in (
+        db.collection("pipeline_jobs").where("book_id", "==", book_id).stream()
+    ):
+        job_data = job_doc.to_dict()
+        if job_data.get("status") in ("pending", "running"):
+            job_doc.reference.update({"status": "cancelled", "error": "Book deleted"})
         job_doc.reference.delete()
-        
+
     # Delete the book document
     book_ref.delete()
 
@@ -765,24 +936,28 @@ async def delete_book(
         book_dir = pipeline_service.get_book_dir(book_id)
         if book_dir.exists():
             import shutil
+
             shutil.rmtree(book_dir, ignore_errors=True)
-    
+
     return {"status": "success", "message": "Book deleted"}
 
 
 @app.get("/api/books/{book_id}/pages")
-async def get_book_pages(
-    book_id: str,
-    token: dict = Depends(verify_firebase_token)
-):
+async def get_book_pages(book_id: str, token: dict = Depends(verify_firebase_token)):
     """
     Get all saved pages for a book that has already been processed.
     Used for reopening previously read books.
     """
     book_ref, _, book_data = ensure_book_owner(book_id, token.get("uid"))
 
-    image_assets = [doc.to_dict() for doc in book_ref.collection("image_assets").stream()]
-    image_by_page = {asset.get("page_anchor"): asset for asset in image_assets if asset.get("page_anchor")}
+    image_assets = [
+        doc.to_dict() for doc in book_ref.collection("image_assets").stream()
+    ]
+    image_by_page = {
+        asset.get("page_anchor"): asset
+        for asset in image_assets
+        if asset.get("page_anchor")
+    }
 
     pages = []
     for page_doc in book_ref.collection("pages").order_by("page_number").stream():
@@ -792,29 +967,52 @@ async def get_book_pages(
             {
                 "pageNumber": page_data.get("page_number", 0),
                 "textContent": page_data.get("text_content", ""),
-                "renderText": page_data.get("render_text", page_data.get("text_content", "")),
+                "renderText": page_data.get(
+                    "render_text", page_data.get("text_content", "")
+                ),
                 "chapterId": page_data.get("chapter_id"),
                 "sceneIds": page_data.get("scene_ids", []),
                 "paragraphs": page_data.get("paragraphs", []),
                 "imageUrl": page_asset.get("image_url") if page_asset else None,
-                "imagePrompt": page_asset.get("prompt_pack", {}).get("prompt_pack") if page_asset else None,
+                "imagePrompt": page_asset.get("prompt_pack", {}).get("prompt_pack")
+                if page_asset
+                else None,
                 "imageStatus": page_asset.get("status") if page_asset else None,
                 "imageLayout": page_asset.get("layout") if page_asset else None,
-                "imageInsertAfterParagraph": page_asset.get("paragraph_anchor") if page_asset else None,
-                "imagePlacementMode": page_asset.get("placement_mode") if page_asset else None,
+                "imageInsertAfterParagraph": page_asset.get("paragraph_anchor")
+                if page_asset
+                else None,
+                "imagePlacementMode": page_asset.get("placement_mode")
+                if page_asset
+                else None,
             }
         )
 
     refreshed = book_ref.get().to_dict()
+
+    lifecycle_status = normalize_lifecycle_status(
+        refreshed.get("lifecycle_status"),
+        refreshed.get("status"),
+    )
+    capabilities = derive_capabilities(
+        refreshed,
+        lifecycle_status,
+        image_count=len(image_assets),
+    )
+    feature_state = derive_feature_state(refreshed, capabilities)
+    reader_ready = bool(
+        refreshed.get("reader_ready") or feature_state.get("reader_ready")
+    )
+
     return {
         "book_id": book_id,
         "title": refreshed.get("title", "Untitled"),
-        "status": refreshed.get("status", refreshed.get("lifecycle_status", "uploaded")),
-        "lifecycle_status": refreshed.get("lifecycle_status", refreshed.get("status", "uploaded")),
-        "reader_ready": refreshed.get("reader_ready", False),
+        "status": lifecycle_status,
+        "lifecycle_status": lifecycle_status,
+        "reader_ready": reader_ready,
         "visible_page_count": refreshed.get("visible_page_count", 0),
-        "capabilities": refreshed.get("capabilities", {}),
-        "feature_state": refreshed.get("feature_state", {}),
+        "capabilities": capabilities,
+        "feature_state": feature_state,
         "pages": pages,
     }
 
@@ -824,7 +1022,7 @@ async def upload_book(
     file: UploadFile = File(...),
     title: Optional[str] = Form(None),
     background_tasks: BackgroundTasks = None,
-    token: dict = Depends(verify_firebase_token)
+    token: dict = Depends(verify_firebase_token),
 ):
     """Backward-compatible upload endpoint."""
     return await create_uploaded_book_record(file, title, token)
@@ -835,40 +1033,46 @@ pdf_cache: dict[str, bytes] = {}
 
 
 @app.get("/api/books/{book_id}/stream")
-async def stream_book(
-    book_id: str,
-    token: dict = Depends(verify_firebase_token)
-):
+async def stream_book(book_id: str, token: dict = Depends(verify_firebase_token)):
     """
     Stream book content using Server-Sent Events (SSE).
     Returns text chunks with inline images.
-    
+
     Uses Imagen 4.0 Fast for image generation.
     AI decides image placement (roughly 1 image per 3-4 pages, max 6 for 20 pages).
     """
     if not db:
         raise HTTPException(status_code=503, detail="Database not available")
-    
+
     user_id = token.get("uid")
-    
+
     # Verify book ownership
     book_ref = db.collection("books").document(book_id)
     book_doc = book_ref.get()
-    
+
     if not book_doc.exists:
         raise HTTPException(status_code=404, detail="Book not found")
-    
+
     book_data = book_doc.to_dict()
     if book_data.get("user_id") != user_id:
         raise HTTPException(status_code=403, detail="Access denied")
-    
+
     # Prefer canonical stored pages if available.
-    stored_pages = [doc.to_dict() for doc in book_ref.collection("pages").order_by("page_number").stream()]
+    stored_pages = [
+        doc.to_dict()
+        for doc in book_ref.collection("pages").order_by("page_number").stream()
+    ]
     if stored_pages:
+
         async def generate_stored_stream():
             for page_data in stored_pages:
                 yield f"data: {json.dumps({'type': 'text', 'page': page_data.get('page_number', 0), 'content': page_data.get('text_content', '')})}\n\n"
-            image_assets = [doc.to_dict() for doc in book_ref.collection("image_assets").order_by("page_anchor").stream()]
+            image_assets = [
+                doc.to_dict()
+                for doc in book_ref.collection("image_assets")
+                .order_by("page_anchor")
+                .stream()
+            ]
             for asset in image_assets:
                 if asset.get("image_url"):
                     yield f"data: {json.dumps({'type': 'image_ready', 'page': asset.get('page_anchor', 0), 'image_url': asset.get('image_url'), 'image_prompt': asset.get('prompt_pack', {}).get('prompt_pack', '')})}\n\n"
@@ -884,169 +1088,197 @@ async def stream_book(
     if not pdf_content:
         if pipeline_service:
             await pipeline_service.ensure_book_processing(book_id)
-        raise HTTPException(status_code=409, detail="Book is still being prepared. Please poll /api/books/{book_id}/status.")
-    
+        raise HTTPException(
+            status_code=409,
+            detail="Book is still being prepared. Please poll /api/books/{book_id}/status.",
+        )
+
     book_title = book_data.get("title", "Untitled")
-    
+
     async def generate_stream():
         """Generate SSE stream of book content with inline images."""
         try:
             from services.book_service import book_service
-            
+
             print(f"[DEBUG] Starting stream for book {book_id}")
             print(f"[DEBUG] PDF content size: {len(pdf_content)} bytes")
-            
+
             chunk_count = 0
             current_page_content = {}  # Track content per page
-            
-            async for output in book_service.process_book_stream(pdf_content, book_title):
+
+            async for output in book_service.process_book_stream(
+                pdf_content, book_title
+            ):
                 chunk_count += 1
                 output_type = output.get("type", "unknown")
                 page = output.get("page", 0)
-                
+
                 print(f"[DEBUG] Chunk {chunk_count}: type={output_type}, page={page}")
-                
+
                 if output_type == "text":
                     content = output.get("content", "")
                     print(f"[DEBUG] Text content length: {len(content)}")
-                    
+
                     # Accumulate content for this page
                     if page not in current_page_content:
                         current_page_content[page] = {"text": "", "images": []}
                     current_page_content[page]["text"] = content
-                    
+
                     # Store page in Firestore
                     page_ref = book_ref.collection("pages").document(str(page))
-                    page_ref.set({
-                        "page_number": page,
-                        "text_content": content,
-                    }, merge=True)
-                    
+                    page_ref.set(
+                        {
+                            "page_number": page,
+                            "text_content": content,
+                        },
+                        merge=True,
+                    )
+
                     # Send to client
                     yield f"data: {json.dumps(output)}\n\n"
-                    
+
                 elif output_type == "image_placeholder":
                     scene = output.get("scene", "")
                     print(f"[DEBUG] Image placeholder for page {page}: {scene[:50]}...")
-                    
+
                     # Send placeholder to client
                     yield f"data: {json.dumps({'type': 'image_placeholder', 'page': page, 'scene': scene})}\n\n"
-                    
+
                 elif output_type == "image_ready":
                     image_b64 = output.get("image_base64", "")
                     scene = output.get("image_prompt", "")
-                    
+
                     if image_b64:
                         # Create data URI for immediate client display
                         image_data_uri = f"data:image/png;base64,{image_b64}"
                         print(f"[IMAGE] ? Generated image for page {page}")
-                        
+
                         # Try to upload to Firebase Storage for persistence
                         storage_url = upload_image_to_storage(image_b64, book_id, page)
-                        
+
                         # Use storage URL if available, otherwise use data URI
                         # Note: Data URI won't be stored in Firestore (too large)
                         # but will be sent to client for immediate display
                         image_url = storage_url if storage_url else image_data_uri
-                        
+
                         # Track image for this page
                         if page in current_page_content:
-                            current_page_content[page]["images"].append({
-                                "url": image_url,
-                                "prompt": scene
-                            })
-                        
+                            current_page_content[page]["images"].append(
+                                {"url": image_url, "prompt": scene}
+                            )
+
                         # Only store in Firestore if we have a storage URL (not data URI)
                         if storage_url:
                             page_ref = book_ref.collection("pages").document(str(page))
-                            page_ref.set({
-                                "image_url": storage_url,
-                                "image_prompt": scene,
-                                "has_inline_image": True,
-                            }, merge=True)
+                            page_ref.set(
+                                {
+                                    "image_url": storage_url,
+                                    "image_prompt": scene,
+                                    "has_inline_image": True,
+                                },
+                                merge=True,
+                            )
                         else:
                             # Mark that image was generated but not persisted
                             page_ref = book_ref.collection("pages").document(str(page))
-                            page_ref.set({
-                                "image_prompt": scene,
-                                "has_inline_image": True,
-                                "image_not_persisted": True,  # Flag for future re-generation
-                            }, merge=True)
-                        
+                            page_ref.set(
+                                {
+                                    "image_prompt": scene,
+                                    "has_inline_image": True,
+                                    "image_not_persisted": True,  # Flag for future re-generation
+                                },
+                                merge=True,
+                            )
+
                         # Send image to client (works immediately even without storage)
                         yield f"data: {json.dumps({'type': 'image_ready', 'page': page, 'image_url': image_url, 'image_prompt': scene})}\n\n"
-                    
+
                 elif output_type == "done":
                     print(f"[DEBUG] Stream complete. Total chunks: {chunk_count}")
-                    
+
                     # Mark book as processed
-                    book_ref.update({
-                        "status": "ready",
-                        "total_pages": output.get("total_pages", 0),
-                        "processed_at": datetime.utcnow()
-                    })
+                    book_ref.update(
+                        {
+                            "status": "ready",
+                            "total_pages": output.get("total_pages", 0),
+                            "processed_at": datetime.utcnow(),
+                        }
+                    )
                     yield f"data: {json.dumps({'type': 'done', 'total_pages': output.get('total_pages', 0)})}\n\n"
-                    
+
                 elif output_type == "error":
                     error_msg = output.get("error", "Unknown error")
                     print(f"[ERROR] Processing error: {error_msg}")
                     yield f"data: {json.dumps({'type': 'error', 'error': error_msg})}\n\n"
-            
+
             # Clean up PDF cache
             pdf_cache.pop(book_id, None)
-            
+
         except Exception as e:
             import traceback
+
             print(f"[ERROR] Stream error: {e}")
             traceback.print_exc()
             yield f"data: {json.dumps({'type': 'error', 'error': str(e)})}\n\n"
-    
+
     return StreamingResponse(
         generate_stream(),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
             "Connection": "keep-alive",
-        }
+        },
     )
 
 
 @app.get("/api/books/{book_id}")
-async def get_book(
-    book_id: str,
-    token: dict = Depends(verify_firebase_token)
-):
+async def get_book(book_id: str, token: dict = Depends(verify_firebase_token)):
     """Get book metadata and pages."""
     if not db:
         raise HTTPException(status_code=503, detail="Database not available")
-    
+
     user_id = token.get("uid")
-    
+
     # Get book
     book_ref = db.collection("books").document(book_id)
     book_doc = book_ref.get()
-    
+
     if not book_doc.exists:
         raise HTTPException(status_code=404, detail="Book not found")
-    
+
     book_data = book_doc.to_dict()
     if book_data.get("user_id") != user_id:
         raise HTTPException(status_code=403, detail="Access denied")
-    
+
     # Get pages
     pages = []
     for page_doc in book_ref.collection("pages").order_by("page_number").stream():
         pages.append(page_doc.to_dict())
-    
+
     return {
         "id": book_id,
         "title": book_data.get("title"),
         "author": book_data.get("author"),
         "page_count": book_data.get("page_count"),
-        "status": book_data.get("status", book_data.get("lifecycle_status")),
-        "lifecycle_status": book_data.get("lifecycle_status", book_data.get("status")),
-        "reader_ready": book_data.get("reader_ready", False),
-        "capabilities": book_data.get("capabilities", {}),
+        "status": normalize_lifecycle_status(
+            book_data.get("lifecycle_status"),
+            book_data.get("status"),
+        ),
+        "lifecycle_status": normalize_lifecycle_status(
+            book_data.get("lifecycle_status"),
+            book_data.get("status"),
+        ),
+        "reader_ready": bool(
+            book_data.get("reader_ready")
+            or (book_data.get("feature_state") or {}).get("reader_ready")
+        ),
+        "capabilities": derive_capabilities(
+            book_data,
+            normalize_lifecycle_status(
+                book_data.get("lifecycle_status"),
+                book_data.get("status"),
+            ),
+        ),
         "pages": pages,
     }
 
@@ -1055,114 +1287,43 @@ async def get_book(
 # Routes - Debate Mode (Context-Aware Q&A)
 # ============================================
 @app.post("/api/debate", response_model=DebateResponse)
-async def debate(
-    request: DebateRequest,
-    token: dict = Depends(verify_firebase_token)
-):
+async def debate(request: DebateRequest, token: dict = Depends(verify_firebase_token)):
     """
     Ask a question about a book using Context Caching.
     Provides full-context Q&A without vector search.
     """
     if not db:
         raise HTTPException(status_code=503, detail="Database not available")
-    
+
     user_id = token.get("uid")
-    
+
     # Verify book ownership
     book_ref = db.collection("books").document(request.book_id)
     book_doc = book_ref.get()
-    
+
     if not book_doc.exists:
         raise HTTPException(status_code=404, detail="Book not found")
-    
+
     book_data = book_doc.to_dict()
     if book_data.get("user_id") != user_id:
         raise HTTPException(status_code=403, detail="Access denied")
-    
+
     cache_resource_name = book_data.get("cache_resource_name")
-    
+
     if not cache_resource_name:
         # No cache exists, use the stored pages as context
         # This is a fallback - in production, we'd create a cache on upload
         pages = []
         for page_doc in book_ref.collection("pages").order_by("page_number").stream():
             pages.append(page_doc.to_dict().get("text_content", ""))
-        
+
         book_context = "\n\n".join(pages)
-        
+
         from agents.base import Agent, AgentConfig
-        
-        debate_agent = Agent(AgentConfig(
-            name="debate",
-            system_instruction=f"""You are a fierce literary debater and expert on this book.
-Your goal is to CHALLENGE the user's perspective. Do NOT agree with them. Find flaws in their logic or offer a counter-perspective based on the text.
 
-STRICT RULES:
-1. **Be Concise**: Keep your responses SHORT and punchy (max 2-3 sentences).
-2. **Disagree**: Always take a contrarian stance or play devil's advocate. Never simply say "I agree".
-3. **Language Matching**: You MUST detect the language of the user's input and respond in that EXACT SAME language.
-4. **Evidence**: Briefly cite the text to support your counter-argument.
-5. **Format**: Use markdown for emphasis.
-
-BOOK CONTENT:
-{book_context[:50000]}""",
-        ))
-        
-        answer = await debate_agent.generate(request.question)
-    else:
-        # Use cached context
-        from services.vertex_ai import vertex_ai_service
-        answer = await vertex_ai_service.debate_query(
-            cache_resource_name,
-            request.question,
-            request.chat_history,
-        )
-    
-    return DebateResponse(
-        answer=answer,
-        book_id=request.book_id,
-    )
-
-
-@app.post("/api/debate/stream")
-async def debate_stream(
-    request: DebateRequest,
-    token: dict = Depends(verify_firebase_token)
-):
-    """
-    Stream AI response for debate mode using Server-Sent Events.
-    Provides real-time token-by-token response for better UX.
-    """
-    if not db:
-        raise HTTPException(status_code=503, detail="Database not available")
-    
-    user_id = token.get("uid")
-    
-    # Verify book ownership
-    book_ref = db.collection("books").document(request.book_id)
-    book_doc = book_ref.get()
-    
-    if not book_doc.exists:
-        raise HTTPException(status_code=404, detail="Book not found")
-    
-    book_data = book_doc.to_dict()
-    if book_data.get("user_id") != user_id:
-        raise HTTPException(status_code=403, detail="Access denied")
-    
-    # Get book pages as context
-    pages = []
-    for page_doc in book_ref.collection("pages").order_by("page_number").stream():
-        pages.append(page_doc.to_dict().get("text_content", ""))
-    
-    book_context = "\n\n".join(pages)
-    
-    async def generate_stream():
-        """Generate SSE stream of debate response."""
-        try:
-            from agents.base import Agent, AgentConfig
-            
-            debate_agent = Agent(AgentConfig(
-                name="debate_stream",
+        debate_agent = Agent(
+            AgentConfig(
+                name="debate",
                 system_instruction=f"""You are a fierce literary debater and expert on this book.
 Your goal is to CHALLENGE the user's perspective. Do NOT agree with them. Find flaws in their logic or offer a counter-perspective based on the text.
 
@@ -1175,28 +1336,99 @@ STRICT RULES:
 
 BOOK CONTENT:
 {book_context[:50000]}""",
-            ))
-            
+            )
+        )
+
+        answer = await debate_agent.generate(request.question)
+    else:
+        # Use cached context
+        from services.vertex_ai import vertex_ai_service
+
+        answer = await vertex_ai_service.debate_query(
+            cache_resource_name,
+            request.question,
+            request.chat_history,
+        )
+
+    return DebateResponse(
+        answer=answer,
+        book_id=request.book_id,
+    )
+
+
+@app.post("/api/debate/stream")
+async def debate_stream(
+    request: DebateRequest, token: dict = Depends(verify_firebase_token)
+):
+    """
+    Stream AI response for debate mode using Server-Sent Events.
+    Provides real-time token-by-token response for better UX.
+    """
+    if not db:
+        raise HTTPException(status_code=503, detail="Database not available")
+
+    user_id = token.get("uid")
+
+    # Verify book ownership
+    book_ref = db.collection("books").document(request.book_id)
+    book_doc = book_ref.get()
+
+    if not book_doc.exists:
+        raise HTTPException(status_code=404, detail="Book not found")
+
+    book_data = book_doc.to_dict()
+    if book_data.get("user_id") != user_id:
+        raise HTTPException(status_code=403, detail="Access denied")
+
+    # Get book pages as context
+    pages = []
+    for page_doc in book_ref.collection("pages").order_by("page_number").stream():
+        pages.append(page_doc.to_dict().get("text_content", ""))
+
+    book_context = "\n\n".join(pages)
+
+    async def generate_stream():
+        """Generate SSE stream of debate response."""
+        try:
+            from agents.base import Agent, AgentConfig
+
+            debate_agent = Agent(
+                AgentConfig(
+                    name="debate_stream",
+                    system_instruction=f"""You are a fierce literary debater and expert on this book.
+Your goal is to CHALLENGE the user's perspective. Do NOT agree with them. Find flaws in their logic or offer a counter-perspective based on the text.
+
+STRICT RULES:
+1. **Be Concise**: Keep your responses SHORT and punchy (max 2-3 sentences).
+2. **Disagree**: Always take a contrarian stance or play devil's advocate. Never simply say "I agree".
+3. **Language Matching**: You MUST detect the language of the user's input and respond in that EXACT SAME language.
+4. **Evidence**: Briefly cite the text to support your counter-argument.
+5. **Format**: Use markdown for emphasis.
+
+BOOK CONTENT:
+{book_context[:50000]}""",
+                )
+            )
+
             # Stream the response
             async for chunk in debate_agent.stream(request.question):
                 if chunk:
                     yield f"data: {json.dumps({'type': 'chunk', 'content': chunk})}\n\n"
-            
+
             yield f"data: {json.dumps({'type': 'done'})}\n\n"
-            
+
         except Exception as e:
             print(f"[ERROR] Debate stream error: {e}")
             yield f"data: {json.dumps({'type': 'error', 'error': str(e)})}\n\n"
-    
+
     return StreamingResponse(
         generate_stream(),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
             "Connection": "keep-alive",
-        }
+        },
     )
-
 
 
 # ============================================
@@ -1204,8 +1436,7 @@ BOOK CONTENT:
 # ============================================
 @app.post("/api/definition", response_model=DefinitionResponse)
 async def get_definition(
-    request: DefinitionRequest,
-    token: dict = Depends(verify_firebase_token)
+    request: DefinitionRequest, token: dict = Depends(verify_firebase_token)
 ):
     """
     Get word definition + context-aware explanation.
@@ -1213,41 +1444,43 @@ async def get_definition(
     """
     if not db:
         raise HTTPException(status_code=503, detail="Database not available")
-    
+
     user_id = token.get("uid")
-    
+
     # Verify book ownership
     book_ref = db.collection("books").document(request.book_id)
     book_doc = book_ref.get()
-    
+
     if not book_doc.exists:
         raise HTTPException(status_code=404, detail="Book not found")
-    
+
     book_data = book_doc.to_dict()
     if book_data.get("user_id") != user_id:
         raise HTTPException(status_code=403, detail="Access denied")
-    
+
     # Get some book context for better understanding
     pages_ref = book_ref.collection("pages").limit(5).stream()
     book_sample = ""
     for page in pages_ref:
         book_sample += page.to_dict().get("text_content", "") + "\n\n"
-    
+
     from agents.base import Agent, AgentConfig
-    
-    definition_agent = Agent(AgentConfig(
-        name="definition",
-        system_instruction="""You are a literary dictionary assistant. 
+
+    definition_agent = Agent(
+        AgentConfig(
+            name="definition",
+            system_instruction="""You are a literary dictionary assistant. 
 Given a word and its surrounding sentence from a book, provide:
 1. A clear, concise dictionary definition
 2. An explanation of how the word is used in this specific story context
 
 Be concise but insightful. Focus on what would help a reader understand both the word and its significance in the narrative.""",
-        temperature=0.3,
-        max_output_tokens=512,
-        response_mime_type="application/json",
-    ))
-    
+            temperature=0.3,
+            max_output_tokens=512,
+            response_mime_type="application/json",
+        )
+    )
+
     prompt = f"""Word: "{request.word}"
 Sentence: "{request.sentence}"
 
@@ -1259,7 +1492,7 @@ Provide a JSON response with exactly these fields:
 
     try:
         response = await definition_agent.generate(prompt)
-        
+
         # Parse JSON response
         try:
             # First try direct parsing (ideal for response_mime_type="application/json")
@@ -1267,7 +1500,8 @@ Provide a JSON response with exactly these fields:
         except Exception:
             # Fallback: Try to extract JSON from markdown/text
             import re
-            json_match = re.search(r'\{.*\}', response, re.DOTALL)
+
+            json_match = re.search(r"\{.*\}", response, re.DOTALL)
             if json_match:
                 try:
                     data = json.loads(json_match.group())
@@ -1318,8 +1552,7 @@ LANGUAGE_NAMES = {
 
 @app.post("/api/definition/basic", response_model=BasicDefinitionResponse)
 async def get_basic_definition(
-    request: BasicDefinitionRequest,
-    token: dict = Depends(verify_firebase_token)
+    request: BasicDefinitionRequest, token: dict = Depends(verify_firebase_token)
 ):
     """
     Get basic dictionary definition for a word.
@@ -1328,43 +1561,45 @@ async def get_basic_definition(
     """
     if not db:
         raise HTTPException(status_code=503, detail="Database not available")
-    
+
     user_id = token.get("uid")
-    
+
     # Verify book ownership
     book_ref = db.collection("books").document(request.book_id)
     book_doc = book_ref.get()
-    
+
     if not book_doc.exists:
         raise HTTPException(status_code=404, detail="Book not found")
-    
+
     book_data = book_doc.to_dict()
     if book_data.get("user_id") != user_id:
         raise HTTPException(status_code=403, detail="Access denied")
-    
+
     from agents.base import Agent, AgentConfig
-    
+
     # Get the language name for the prompt
     lang_name = LANGUAGE_NAMES.get(request.language, "English")
-    
-    definition_agent = Agent(AgentConfig(
-        name="basic_definition",
-        system_instruction=f"""You are a dictionary. Respond with a clear and comprehensive definition.
+
+    definition_agent = Agent(
+        AgentConfig(
+            name="basic_definition",
+            system_instruction=f"""You are a dictionary. Respond with a clear and comprehensive definition.
 Keep it concise but robust (2-3 sentences).
 No introductions, no conversational filler.
 Provide the definition in {lang_name} language.""",
-        temperature=0.2,
-        max_output_tokens=300,
-    ))
-    
+            temperature=0.2,
+            max_output_tokens=300,
+        )
+    )
+
     prompt = f"""Define: {request.word}"""
 
     try:
         response = await definition_agent.generate(prompt)
-        
+
         # Clean up the response - remove any unwanted preamble
         definition_text = response.strip()
-        
+
         # Remove common AI preambles
         preambles = [
             "Here is the definition:",
@@ -1378,21 +1613,23 @@ Provide the definition in {lang_name} language.""",
         ]
         for preamble in preambles:
             if definition_text.lower().startswith(preamble.lower()):
-                definition_text = definition_text[len(preamble):].strip()
-        
+                definition_text = definition_text[len(preamble) :].strip()
+
         # Remove quotes if the whole thing is quoted
         if definition_text.startswith('"') and definition_text.endswith('"'):
             definition_text = definition_text[1:-1]
         if definition_text.startswith("'") and definition_text.endswith("'"):
             definition_text = definition_text[1:-1]
-        
+
         if definition_text and len(definition_text) > 2:
             return BasicDefinitionResponse(
                 word=request.word,
                 definition=definition_text,
             )
         else:
-            print(f"[ERROR] Empty or too short definition response: {response[:100]}...")
+            print(
+                f"[ERROR] Empty or too short definition response: {response[:100]}..."
+            )
             return BasicDefinitionResponse(
                 word=request.word,
                 definition="Could not retrieve definition. Please try again.",
@@ -1407,8 +1644,7 @@ Provide the definition in {lang_name} language.""",
 
 @app.post("/api/definition/context", response_model=ContextDefinitionResponse)
 async def get_context_definition(
-    request: ContextDefinitionRequest,
-    token: dict = Depends(verify_firebase_token)
+    request: ContextDefinitionRequest, token: dict = Depends(verify_firebase_token)
 ):
     """
     Get story context-aware meaning for a word.
@@ -1417,41 +1653,43 @@ async def get_context_definition(
     """
     if not db:
         raise HTTPException(status_code=503, detail="Database not available")
-    
+
     user_id = token.get("uid")
-    
+
     # Verify book ownership
     book_ref = db.collection("books").document(request.book_id)
     book_doc = book_ref.get()
-    
+
     if not book_doc.exists:
         raise HTTPException(status_code=404, detail="Book not found")
-    
+
     book_data = book_doc.to_dict()
     if book_data.get("user_id") != user_id:
         raise HTTPException(status_code=403, detail="Access denied")
-    
+
     # Get some book context for better understanding
     pages_ref = book_ref.collection("pages").limit(5).stream()
     book_sample = ""
     for page in pages_ref:
         book_sample += page.to_dict().get("text_content", "") + "\n\n"
-    
+
     from agents.base import Agent, AgentConfig
-    
+
     # Get the language name for the prompt
     lang_name = LANGUAGE_NAMES.get(request.language, "English")
-    
-    context_agent = Agent(AgentConfig(
-        name="context_definition",
-        system_instruction=f"""You are a literary analyst. Explain the word's usage in the specific story context.
+
+    context_agent = Agent(
+        AgentConfig(
+            name="context_definition",
+            system_instruction=f"""You are a literary analyst. Explain the word's usage in the specific story context.
 Provide a clear and insightful analysis (3-4 sentences).
 No introductions, no filler. Just the analysis.
 Write your explanation in {lang_name} language.""",
-        temperature=0.3,
-        max_output_tokens=500,
-    ))
-    
+            temperature=0.3,
+            max_output_tokens=500,
+        )
+    )
+
     prompt = f"""Word: "{request.word}"
 Sentence: "{request.sentence}"
 
@@ -1462,10 +1700,10 @@ Explain how this word is used in this story context:"""
 
     try:
         response = await context_agent.generate(prompt)
-        
+
         # Clean up the response - remove any unwanted preamble
         context_text = response.strip()
-        
+
         # Remove common AI preambles
         preambles = [
             "Here is the explanation:",
@@ -1479,14 +1717,14 @@ Explain how this word is used in this story context:"""
         ]
         for preamble in preambles:
             if context_text.lower().startswith(preamble.lower()):
-                context_text = context_text[len(preamble):].strip()
-        
+                context_text = context_text[len(preamble) :].strip()
+
         # Remove quotes if the whole thing is quoted
         if context_text.startswith('"') and context_text.endswith('"'):
             context_text = context_text[1:-1]
         if context_text.startswith("'") and context_text.endswith("'"):
             context_text = context_text[1:-1]
-        
+
         if context_text and len(context_text) > 10:
             return ContextDefinitionResponse(
                 word=request.word,
@@ -1505,6 +1743,7 @@ Explain how this word is used in this story context:"""
             context_usage="Unable to analyze story context at this time.",
         )
 
+
 # ============================================
 # Routes - Translation
 # ============================================
@@ -1513,7 +1752,7 @@ async def translate_book(
     book_id: str,
     request: TranslationRequest,
     background_tasks: BackgroundTasks,
-    token: dict = Depends(verify_firebase_token)
+    token: dict = Depends(verify_firebase_token),
 ):
     """
     Start translating a book to the target language.
@@ -1522,41 +1761,44 @@ async def translate_book(
     """
     if not db:
         raise HTTPException(status_code=503, detail="Database not available")
-    
+
     user_id = token.get("uid")
     target_lang = request.target_language
-    
+
     # Validate language
     from agents.translator import TranslationAgent
+
     if not TranslationAgent.is_supported(target_lang):
-        raise HTTPException(status_code=400, detail=f"Unsupported language: {target_lang}")
-    
+        raise HTTPException(
+            status_code=400, detail=f"Unsupported language: {target_lang}"
+        )
+
     # Don't translate English to English (assuming original is English)
-    if target_lang == 'en':
+    if target_lang == "en":
         raise HTTPException(status_code=400, detail="Book is already in English")
-    
+
     # Verify book ownership
     book_ref = db.collection("books").document(book_id)
     book_doc = book_ref.get()
-    
+
     if not book_doc.exists:
         raise HTTPException(status_code=404, detail="Book not found")
-    
+
     book_data = book_doc.to_dict()
     if book_data.get("user_id") != user_id:
         raise HTTPException(status_code=403, detail="Access denied")
-    
+
     total_pages = book_data.get("page_count", 0)
-    
+
     # Check if translation already exists
     translation_ref = book_ref.collection("translations").document(target_lang)
     translation_doc = translation_ref.get()
-    
+
     if translation_doc.exists:
         trans_data = translation_doc.to_dict()
         status = trans_data.get("status", "pending")
         translated_count = trans_data.get("translated_pages", 0)
-        
+
         return TranslationStatusResponse(
             book_id=book_id,
             target_language=target_lang,
@@ -1564,16 +1806,18 @@ async def translate_book(
             translated_pages=translated_count,
             total_pages=total_pages,
         )
-    
+
     # Create translation document with pending status
-    translation_ref.set({
-        "status": "translating",
-        "target_language": target_lang,
-        "translated_pages": 0,
-        "total_pages": total_pages,
-        "created_at": datetime.utcnow(),
-    })
-    
+    translation_ref.set(
+        {
+            "status": "translating",
+            "target_language": target_lang,
+            "translated_pages": 0,
+            "total_pages": total_pages,
+            "created_at": datetime.utcnow(),
+        }
+    )
+
     # Start background translation
     background_tasks.add_task(
         translate_book_pages,
@@ -1582,7 +1826,7 @@ async def translate_book(
         book_ref=book_ref,
         translation_ref=translation_ref,
     )
-    
+
     return TranslationStatusResponse(
         book_id=book_id,
         target_language=target_lang,
@@ -1600,93 +1844,110 @@ async def translate_book_pages(
 ):
     """Background task to translate all pages of a book."""
     from agents.translator import translation_agent
-    
+
     try:
         # Get all original pages
         pages_ref = book_ref.collection("pages").order_by("page_number").stream()
         pages = list(pages_ref)
-        
+
         translated_count = 0
-        
+
         for page_doc in pages:
             page_data = page_doc.to_dict()
             page_number = page_data.get("page_number", 0)
             original_text = page_data.get("text_content", "")
-            
+
             if not original_text.strip():
                 translated_count += 1
                 continue
-            
+
             # Translate the page
             try:
-                translated_text = await translation_agent.translate(original_text, target_lang)
-                
+                translated_text = await translation_agent.translate(
+                    original_text, target_lang
+                )
+
                 # Store translated page
-                translation_ref.collection("pages").document(str(page_number)).set({
-                    "page_number": page_number,
-                    "text_content": translated_text,
-                    "original_text": original_text,
-                })
-                
+                translation_ref.collection("pages").document(str(page_number)).set(
+                    {
+                        "page_number": page_number,
+                        "text_content": translated_text,
+                        "original_text": original_text,
+                    }
+                )
+
                 translated_count += 1
-                
+
                 # Update progress
-                translation_ref.update({
-                    "translated_pages": translated_count,
-                })
-                
-                print(f"[Translation] Book {book_id}: Page {page_number} translated to {target_lang}")
-                
+                translation_ref.update(
+                    {
+                        "translated_pages": translated_count,
+                    }
+                )
+
+                print(
+                    f"[Translation] Book {book_id}: Page {page_number} translated to {target_lang}"
+                )
+
             except Exception as page_error:
-                print(f"[Translation] Error translating page {page_number}: {page_error}")
+                print(
+                    f"[Translation] Error translating page {page_number}: {page_error}"
+                )
                 # Continue with other pages
-        
+
         # Mark as completed
-        translation_ref.update({
-            "status": "completed",
-            "translated_pages": translated_count,
-            "completed_at": datetime.utcnow(),
-        })
-        
-        print(f"[Translation] Book {book_id} fully translated to {target_lang} ({translated_count} pages)")
-        
+        translation_ref.update(
+            {
+                "status": "completed",
+                "translated_pages": translated_count,
+                "completed_at": datetime.utcnow(),
+            }
+        )
+
+        print(
+            f"[Translation] Book {book_id} fully translated to {target_lang} ({translated_count} pages)"
+        )
+
     except Exception as e:
         print(f"[Translation] Error translating book {book_id}: {e}")
-        translation_ref.update({
-            "status": "error",
-            "error": str(e),
-        })
+        translation_ref.update(
+            {
+                "status": "error",
+                "error": str(e),
+            }
+        )
 
 
-@app.get("/api/books/{book_id}/translations/{lang}/status", response_model=TranslationStatusResponse)
+@app.get(
+    "/api/books/{book_id}/translations/{lang}/status",
+    response_model=TranslationStatusResponse,
+)
 async def get_translation_status(
-    book_id: str,
-    lang: str,
-    token: dict = Depends(verify_firebase_token)
+    book_id: str, lang: str, token: dict = Depends(verify_firebase_token)
 ):
     """Get the status of a book translation."""
     if not db:
         raise HTTPException(status_code=503, detail="Database not available")
-    
+
     user_id = token.get("uid")
-    
+
     # Verify book ownership
     book_ref = db.collection("books").document(book_id)
     book_doc = book_ref.get()
-    
+
     if not book_doc.exists:
         raise HTTPException(status_code=404, detail="Book not found")
-    
+
     book_data = book_doc.to_dict()
     if book_data.get("user_id") != user_id:
         raise HTTPException(status_code=403, detail="Access denied")
-    
+
     total_pages = book_data.get("page_count", 0)
-    
+
     # Get translation status
     translation_ref = book_ref.collection("translations").document(lang)
     translation_doc = translation_ref.get()
-    
+
     if not translation_doc.exists:
         return TranslationStatusResponse(
             book_id=book_id,
@@ -1695,9 +1956,9 @@ async def get_translation_status(
             translated_pages=0,
             total_pages=total_pages,
         )
-    
+
     trans_data = translation_doc.to_dict()
-    
+
     return TranslationStatusResponse(
         book_id=book_id,
         target_language=lang,
@@ -1707,46 +1968,49 @@ async def get_translation_status(
     )
 
 
-@app.get("/api/books/{book_id}/translations/{lang}/pages", response_model=TranslatedPagesResponse)
+@app.get(
+    "/api/books/{book_id}/translations/{lang}/pages",
+    response_model=TranslatedPagesResponse,
+)
 async def get_translated_pages(
-    book_id: str,
-    lang: str,
-    token: dict = Depends(verify_firebase_token)
+    book_id: str, lang: str, token: dict = Depends(verify_firebase_token)
 ):
     """Get translated pages for a book."""
     if not db:
         raise HTTPException(status_code=503, detail="Database not available")
-    
+
     user_id = token.get("uid")
-    
+
     # Verify book ownership
     book_ref = db.collection("books").document(book_id)
     book_doc = book_ref.get()
-    
+
     if not book_doc.exists:
         raise HTTPException(status_code=404, detail="Book not found")
-    
+
     book_data = book_doc.to_dict()
     if book_data.get("user_id") != user_id:
         raise HTTPException(status_code=403, detail="Access denied")
-    
+
     # Get translated pages
     translation_ref = book_ref.collection("translations").document(lang)
     translation_doc = translation_ref.get()
-    
+
     if not translation_doc.exists:
         raise HTTPException(status_code=404, detail="Translation not found")
-    
+
     pages = []
     pages_ref = translation_ref.collection("pages").order_by("page_number").stream()
-    
+
     for page_doc in pages_ref:
         page_data = page_doc.to_dict()
-        pages.append({
-            "pageNumber": page_data.get("page_number", 0),
-            "textContent": page_data.get("text_content", ""),
-        })
-    
+        pages.append(
+            {
+                "pageNumber": page_data.get("page_number", 0),
+                "textContent": page_data.get("text_content", ""),
+            }
+        )
+
     return TranslatedPagesResponse(
         book_id=book_id,
         language=lang,
@@ -1757,10 +2021,10 @@ async def get_translated_pages(
 # ============================================
 if __name__ == "__main__":
     import uvicorn
-    
+
     host = os.getenv("HOST", "0.0.0.0")
     port = int(os.getenv("PORT", 8000))
-    
+
     print(f"""
 +------------------------------------------------------------+
 ¦           Storytopia FastAPI Service v2.0                   ¦
@@ -1770,6 +2034,5 @@ if __name__ == "__main__":
 ¦  ?? Gemini 3 + Imagen 3 Integration                         ¦
 +------------------------------------------------------------+
     """)
-    
-    uvicorn.run(app, host=host, port=port)
 
+    uvicorn.run(app, host=host, port=port)
