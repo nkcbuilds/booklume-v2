@@ -25,8 +25,7 @@ from fastapi import (
 )
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from fastapi.responses import StreamingResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import StreamingResponse, FileResponse
 from pydantic import BaseModel
 from dotenv import load_dotenv
 
@@ -80,7 +79,11 @@ else:
 pipeline_service = CanonicalBookPipeline(db) if db else None
 reader_ai_service = ReaderAIService(db) if db else None
 
+# Maximum upload file size (bytes).  Default: 50 MB.
+MAX_UPLOAD_BYTES: int = int(os.getenv("MAX_UPLOAD_BYTES", str(50 * 1024 * 1024)))
 
+# PDF magic bytes (first 4–5 bytes of any valid PDF).
+_PDF_MAGIC = b"%PDF"
 def upload_image_to_storage(
     image_base64: str, book_id: str, page_num: int
 ) -> Optional[str]:
@@ -152,23 +155,30 @@ app = FastAPI(
 )
 
 if pipeline_service:
-    app.mount(
-        "/runtime",
-        StaticFiles(directory=str(pipeline_service.runtime_dir)),
-        name="runtime",
-    )
+    # Runtime media is served through the authenticated /runtime endpoint below,
+    # NOT via an open StaticFiles mount.  Store the base directory path.
+    _runtime_dir = Path(str(pipeline_service.runtime_dir))
+else:
+    _runtime_dir = None
 
 # CORS Configuration - Must be added first!
+# Reads a comma-separated list of allowed origins from the environment.
+# In production set CORS_ORIGINS to the deployed frontend URL(s).
 cors_origins = os.getenv("CORS_ORIGINS", "http://localhost:3000,http://localhost:5173")
-origins = [origin.strip() for origin in cors_origins.split(",")]
+origins = [o.strip() for o in cors_origins.split(",") if o.strip()]
+allow_credentials = True
+if "*" in origins:
+    allow_credentials = False
+    origins = ["*"]
+    print("[CORS] Warning: wildcard origin configured; credentials disabled")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Allow all origins for development
-    allow_credentials=True,
+    allow_origins=origins,
+    allow_credentials=allow_credentials,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
-    allow_headers=["*"],
-    expose_headers=["*"],
+    allow_headers=["Authorization", "Content-Type", "X-Pipeline-Token"],
+    expose_headers=["Content-Length"],
 )
 
 # ============================================
@@ -202,7 +212,7 @@ def verify_firebase_token(
         print(f"[AUTH] ? Authentication error: {e}")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=f"Authentication failed: {str(e)}",
+            detail="Authentication failed",
         )
 
 
@@ -223,13 +233,64 @@ def ensure_book_owner(book_id: str, user_id: str):
 
 
 def verify_pipeline_request(request: Request) -> None:
+    """Authenticate an internal pipeline request.
+
+    The PIPELINE_PUSH_TOKEN env-var **must** be set.  If it is missing,
+    pipeline endpoints reject all requests rather than silently allowing
+    them (fail-closed).
+    """
     if not PIPELINE_PUSH_TOKEN:
         raise HTTPException(
             status_code=503,
-            detail="Pipeline push token not configured",
+            detail="Pipeline authentication is not configured",
         )
     if request.headers.get("x-pipeline-token") != PIPELINE_PUSH_TOKEN:
         raise HTTPException(status_code=401, detail="Invalid pipeline token")
+
+
+# ============================================
+# Authenticated runtime media endpoint
+# ============================================
+# Mime map for common runtime media types.
+_RUNTIME_MEDIA_TYPES: dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".json": "application/json",
+}
+
+
+@app.get("/runtime/books/{book_id}/{file_path:path}")
+async def serve_runtime_media(
+    book_id: str,
+    file_path: str,
+    token: dict = Depends(verify_firebase_token),
+):
+    """Serve runtime-generated media (images, audio) with auth.
+
+    Replaces the old open ``StaticFiles`` mount so that only the
+    book owner can access generated assets.
+    """
+    if not _runtime_dir:
+        raise HTTPException(status_code=503, detail="Runtime storage not configured")
+
+    ensure_book_owner(book_id, token.get("uid"))
+
+    # Resolve to an absolute path and verify it stays inside the runtime dir.
+    requested = (_runtime_dir / "books" / book_id / file_path).resolve()
+    if not str(requested).startswith(str(_runtime_dir.resolve())):
+        raise HTTPException(status_code=400, detail="Invalid path")
+
+    if not requested.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+
+    suffix = requested.suffix.lower()
+    media_type = _RUNTIME_MEDIA_TYPES.get(suffix, "application/octet-stream")
+    return FileResponse(str(requested), media_type=media_type)
 
 
 # ============================================
@@ -498,16 +559,47 @@ async def create_uploaded_book_record(
     if not db or not pipeline_service:
         raise HTTPException(status_code=503, detail="Database not available")
 
-    if not file.filename.lower().endswith(".pdf"):
+    # --- extension check ---
+    if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are accepted")
 
-    content = await file.read()
+    # --- size check (read in chunks to avoid unbounded memory) ---
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await file.read(256 * 1024)  # 256 KB at a time
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > MAX_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"File too large. Maximum allowed size is {MAX_UPLOAD_BYTES // (1024 * 1024)} MB",
+            )
+        chunks.append(chunk)
+    content = b"".join(chunks)
+
+    if not content:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty")
+
+    # --- magic-byte check ---
+    if not content[:4].startswith(_PDF_MAGIC):
+        raise HTTPException(
+            status_code=400,
+            detail="File does not appear to be a valid PDF",
+        )
     user_id = token.get("uid")
     book_id = str(uuid.uuid4())
 
     import fitz
 
-    doc = fitz.open(stream=content, filetype="pdf")
+    try:
+        doc = fitz.open(stream=content, filetype="pdf")
+    except Exception:
+        raise HTTPException(
+            status_code=400,
+            detail="File could not be parsed as a valid PDF",
+        )
     metadata = doc.metadata or {}
     page_count = len(doc)
     doc.close()
@@ -927,6 +1019,7 @@ async def delete_book(book_id: str, token: dict = Depends(verify_firebase_token)
         job_data = job_doc.to_dict()
         if job_data.get("status") in ("pending", "running"):
             job_doc.reference.update({"status": "cancelled", "error": "Book deleted"})
+            continue
         job_doc.reference.delete()
 
     # Delete the book document
@@ -1219,7 +1312,7 @@ async def stream_book(book_id: str, token: dict = Depends(verify_firebase_token)
 
             print(f"[ERROR] Stream error: {e}")
             traceback.print_exc()
-            yield f"data: {json.dumps({'type': 'error', 'error': str(e)})}\n\n"
+            yield f"data: {json.dumps({'type': 'error', 'error': 'An internal error occurred while streaming the book'})}\n\n"
 
     return StreamingResponse(
         generate_stream(),
@@ -1419,7 +1512,7 @@ BOOK CONTENT:
 
         except Exception as e:
             print(f"[ERROR] Debate stream error: {e}")
-            yield f"data: {json.dumps({'type': 'error', 'error': str(e)})}\n\n"
+            yield f"data: {json.dumps({'type': 'error', 'error': 'An internal error occurred during debate'})}\n\n"
 
     return StreamingResponse(
         generate_stream(),
@@ -1529,7 +1622,7 @@ Provide a JSON response with exactly these fields:
         return DefinitionResponse(
             word=request.word,
             definition="Unable to fetch definition at this time.",
-            context_usage=str(e),
+            context_usage="Context unavailable due to an internal error.",
         )
 
 
@@ -1913,7 +2006,7 @@ async def translate_book_pages(
         translation_ref.update(
             {
                 "status": "error",
-                "error": str(e),
+                "error": "Translation failed due to an internal error",
             }
         )
 

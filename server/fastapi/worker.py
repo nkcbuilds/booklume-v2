@@ -39,10 +39,11 @@ app = FastAPI(
 
 
 def verify_pipeline_request(request: Request) -> None:
+    """Authenticate an internal pipeline request (fail-closed)."""
     if not PIPELINE_PUSH_TOKEN:
         raise HTTPException(
             status_code=503,
-            detail="Pipeline push token not configured",
+            detail="Pipeline authentication is not configured",
         )
     if request.headers.get("x-pipeline-token") != PIPELINE_PUSH_TOKEN:
         raise HTTPException(status_code=401, detail="Invalid pipeline token")
