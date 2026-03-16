@@ -1,9 +1,14 @@
 import unittest
 from pathlib import Path
-from unittest.mock import patch, MagicMock
 
 # Ensure settings loads gracefully even if env vars are missing for test
 import os
+
+_original_env = {
+    "GCP_PROJECT_ID": os.environ.get("GCP_PROJECT_ID"),
+    "FIREBASE_STORAGE_BUCKET": os.environ.get("FIREBASE_STORAGE_BUCKET"),
+    "PIPELINE_PUSH_TOKEN": os.environ.get("PIPELINE_PUSH_TOKEN"),
+}
 
 os.environ["GCP_PROJECT_ID"] = "test-project"
 os.environ["FIREBASE_STORAGE_BUCKET"] = "local"
@@ -13,6 +18,14 @@ from services.storage import StorageService
 
 
 class TestStorageService(unittest.TestCase):
+    @classmethod
+    def tearDownClass(cls):
+        for key, value in _original_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
     def setUp(self):
         self.storage = StorageService()
         self.storage.use_local = True  # Force local for tests

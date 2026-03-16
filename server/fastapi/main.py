@@ -1047,7 +1047,14 @@ async def delete_book(book_id: str, token: dict = Depends(verify_firebase_token)
 
     from services.storage import storage_service
 
-    storage_service.delete_book_dir(book_id)
+    try:
+        storage_service.delete_book_dir(book_id)
+    except Exception as e:
+        import logging
+
+        logging.warning(
+            f"Storage cleanup failed for book {book_id}: {e}", exc_info=True
+        )
 
     return {"status": "success", "message": "Book deleted"}
 

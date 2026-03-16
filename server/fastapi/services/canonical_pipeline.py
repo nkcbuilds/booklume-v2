@@ -1831,8 +1831,11 @@ class CanonicalBookPipeline:
                     "feature_state": refreshed_book["feature_state"],
                 }
             )
-        except Exception:
-            pass
+        except Exception as e:
+            process_logger.error(
+                f"Failed to update audio invalidation fields for book {book_id}: {e}",
+                exc_info=True,
+            )
         return refreshed_book, True
 
     async def _generate_audio_segment(

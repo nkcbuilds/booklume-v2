@@ -61,15 +61,12 @@ class TestDeleteFlow(unittest.IsolatedAsyncioTestCase):
         mock_book_ref.get.return_value = mock_book_doc
         mock_db.collection.return_value.document.return_value = mock_book_ref
 
-        mock_batch = MagicMock()
-        mock_db.batch.return_value = mock_batch
-
         token = {"uid": "user1"}
         with self.assertRaises(HTTPException) as context:
             await delete_book("book123", token)
 
         self.assertEqual(context.exception.status_code, 404)
-        mock_batch.delete.assert_not_called()
+        mock_db.batch.assert_not_called()
         mock_delete_dir.assert_not_called()
 
     @patch("main.db")
@@ -82,15 +79,12 @@ class TestDeleteFlow(unittest.IsolatedAsyncioTestCase):
         mock_book_ref.get.return_value = mock_book_doc
         mock_db.collection.return_value.document.return_value = mock_book_ref
 
-        mock_batch = MagicMock()
-        mock_db.batch.return_value = mock_batch
-
         token = {"uid": "user1"}
         with self.assertRaises(HTTPException) as context:
             await delete_book("book123", token)
 
         self.assertEqual(context.exception.status_code, 403)
-        mock_batch.delete.assert_not_called()
+        mock_db.batch.assert_not_called()
         mock_delete_dir.assert_not_called()
 
     @patch("main.db", new=None)
