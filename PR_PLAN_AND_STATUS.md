@@ -136,12 +136,12 @@ Goal: make storage and cleanup cloud-safe and multi-instance safe.
 
 Goal: improve maintainability and reduce frontend bundle weight.
 
-- [ ] Split `server/fastapi/main.py` into router modules
-- [ ] Break down `client/src/components/CozyReader.tsx`
-- [ ] Clean stale or legacy directories/files after confirmation
-- [ ] Simplify nonstandard alias clutter in `client/vite.config.ts`
-- [ ] Add code splitting to reduce the large frontend bundle
-- [ ] Add CI for test/build/compile verification
+- [x] Split `server/fastapi/main.py` into router modules
+- [x] Break down `client/src/components/CozyReader.tsx`
+- [x] Clean stale or legacy directories/files after confirmation
+- [x] Simplify nonstandard alias clutter in `client/vite.config.ts`
+- [x] Add code splitting to reduce the large frontend bundle
+- [x] Add CI for test/build/compile verification
 
 ---
 
