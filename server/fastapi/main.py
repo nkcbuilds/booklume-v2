@@ -1,13 +1,14 @@
 """
-Storytopia FastAPI Microservice
-Handles PDF parsing, Gemini 3 integration, and AI features
+BookLume FastAPI service.
+Handles PDF ingestion, reader enrichment, and AI-backed reader features.
 """
 
 import os
 from pathlib import Path
+
+from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from dotenv import load_dotenv
 
 load_dotenv()
 
@@ -16,24 +17,22 @@ from deps import pipeline_service
 
 # Import routers
 from routers import (
-    upload,
+    auth,
+    audio,
     books,
     chat,
     dictionary,
-    audio,
     images,
-    translation,
     pipeline,
     runtime,
-    auth,
+    translation,
+    upload,
 )
 
-# ============================================
-# FastAPI App
-# ============================================
+
 app = FastAPI(
-    title="Storytopia FastAPI Service",
-    description="Microservice for PDF parsing, Gemini 3, and AI tasks",
+    title="BookLume FastAPI Service",
+    description="Service for PDF ingestion, reader enrichment, and AI tasks",
     version="2.0.0",
 )
 
@@ -59,7 +58,6 @@ app.add_middleware(
     expose_headers=["Content-Length"],
 )
 
-# Include routers
 app.include_router(auth.router)
 app.include_router(upload.router)
 app.include_router(books.router)
@@ -71,21 +69,23 @@ app.include_router(translation.router)
 app.include_router(pipeline.router)
 app.include_router(runtime.router)
 
-# ============================================
+
 if __name__ == "__main__":
     import uvicorn
 
     host = os.getenv("HOST", "0.0.0.0")
     port = int(os.getenv("PORT", 8000))
 
-    print(f"""
+    print(
+        f"""
 +------------------------------------------------------------+
-¦           Storytopia FastAPI Service v2.0                   ¦
-¦------------------------------------------------------------¦
-¦  ✓ Server running on http://{host}:{port}                   ¦
-¦  ✓ Docs available at http://localhost:{port}/docs           ¦
-¦  ✓ Gemini 3 + Imagen 3 Integration                         ¦
+|            BookLume FastAPI Service v2.0                   |
+|------------------------------------------------------------|
+|  * Server running on http://{host}:{port}                  |
+|  * Docs available at http://localhost:{port}/docs          |
+|  * Reader AI, images, translation, and audio enabled       |
 +------------------------------------------------------------+
-    """)
+    """
+    )
 
     uvicorn.run(app, host=host, port=port)
