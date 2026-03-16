@@ -277,25 +277,23 @@ async def serve_runtime_media(
     Replaces the old open ``StaticFiles`` mount so that only the
     book owner can access generated assets.
     """
-    if not _runtime_dir:
-        raise HTTPException(status_code=503, detail="Runtime storage not configured")
-
     ensure_book_owner(book_id, token.get("uid"))
 
-    # Resolve to an absolute path and verify it stays inside the runtime dir.
-    base = _runtime_dir.resolve()
-    requested = (base / "books" / book_id / file_path).resolve()
-    try:
-        requested.relative_to(base)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid path")
+    from services.storage import storage_service
 
-    if not requested.is_file():
+    content = storage_service.get_file_stream(book_id, file_path)
+
+    if content is None:
         raise HTTPException(status_code=404, detail="File not found")
 
-    suffix = requested.suffix.lower()
+    from pathlib import Path
+
+    suffix = Path(file_path).suffix.lower()
     media_type = _RUNTIME_MEDIA_TYPES.get(suffix, "application/octet-stream")
-    return FileResponse(str(requested), media_type=media_type)
+
+    from fastapi.responses import Response
+
+    return Response(content=content, media_type=media_type)
 
 
 # ============================================
@@ -1000,7 +998,17 @@ async def delete_book(book_id: str, token: dict = Depends(verify_firebase_token)
     if book.to_dict().get("user_id") != user_id:
         raise HTTPException(status_code=403, detail="Access denied")
 
-    # Delete canonical subcollections
+    # Delete canonical subcollections in batches
+    batch = db.batch()
+    operations = 0
+
+    def _commit_batch():
+        nonlocal batch, operations
+        if operations > 0:
+            batch.commit()
+            batch = db.batch()
+            operations = 0
+
     for collection_name in [
         "pages",
         "chapters",
@@ -1015,7 +1023,10 @@ async def delete_book(book_id: str, token: dict = Depends(verify_firebase_token)
         "translations",
     ]:
         for doc in book_ref.collection(collection_name).stream():
-            doc.reference.delete()
+            batch.delete(doc.reference)
+            operations += 1
+            if operations >= 450:
+                _commit_batch()
 
     # Cancel active pipeline jobs before deletion so claimed workers notice.
     for job_doc in (
@@ -1023,19 +1034,24 @@ async def delete_book(book_id: str, token: dict = Depends(verify_firebase_token)
     ):
         job_data = job_doc.to_dict()
         if job_data.get("status") in ("pending", "running"):
-            job_doc.reference.update({"status": "cancelled", "error": "Book deleted"})
-            continue
-        job_doc.reference.delete()
+            batch.update(
+                job_doc.reference, {"status": "cancelled", "error": "Book deleted"}
+            )
+        else:
+            batch.delete(job_doc.reference)
+
+        operations += 1
+        if operations >= 450:
+            _commit_batch()
 
     # Delete the book document
-    book_ref.delete()
+    batch.delete(book_ref)
+    operations += 1
+    _commit_batch()
 
-    if pipeline_service:
-        book_dir = pipeline_service.get_book_dir(book_id)
-        if book_dir.exists():
-            import shutil
+    from services.storage import storage_service
 
-            shutil.rmtree(book_dir, ignore_errors=True)
+    storage_service.delete_book_dir(book_id)
 
     return {"status": "success", "message": "Book deleted"}
 
@@ -1948,12 +1964,24 @@ async def translate_book_pages(
         pages_ref = book_ref.collection("pages").order_by("page_number").stream()
         pages = list(pages_ref)
 
-        translated_count = 0
+        # Get existing translations to resume if interrupted
+        existing_pages = list(translation_ref.collection("pages").stream())
+        existing_page_numbers = {
+            doc.to_dict().get("page_number") for doc in existing_pages
+        }
+
+        translated_count = len(existing_page_numbers)
+        translation_ref.update(
+            {"translated_pages": translated_count, "status": "translating"}
+        )
 
         for page_doc in pages:
             page_data = page_doc.to_dict()
             page_number = page_data.get("page_number", 0)
             original_text = page_data.get("text_content", "")
+
+            if page_number in existing_page_numbers:
+                continue
 
             if not original_text.strip():
                 translated_count += 1
