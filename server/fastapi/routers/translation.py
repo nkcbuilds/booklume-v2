@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 from deps import db, verify_firebase_token
 from models import (
@@ -76,7 +76,7 @@ async def translate_book_pages(
             {
                 "status": "completed",
                 "translated_pages": translated_count,
-                "completed_at": datetime.utcnow(),
+                "completed_at": datetime.now(timezone.utc),
             }
         )
         print(
@@ -113,7 +113,9 @@ async def translate_book(
         )
 
     if target_lang == "en":
-        raise HTTPException(status_code=400, detail="Book is already in English")
+        raise HTTPException(
+            status_code=400, detail="Target language matches source language"
+        )
 
     book_ref = db.collection("books").document(book_id)
     book_doc = book_ref.get()
@@ -149,7 +151,7 @@ async def translate_book(
             "target_language": target_lang,
             "translated_pages": 0,
             "total_pages": total_pages,
-            "created_at": datetime.utcnow(),
+            "created_at": datetime.now(timezone.utc),
         }
     )
 

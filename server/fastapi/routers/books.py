@@ -422,7 +422,7 @@ async def stream_book(book_id: str, token: dict = Depends(verify_firebase_token)
                         {
                             "status": "ready",
                             "total_pages": output.get("total_pages", 0),
-                            "processed_at": datetime.utcnow(),
+                            "processed_at": datetime.now(timezone.utc),
                         }
                     )
                     yield f"data: {json.dumps({'type': 'done', 'total_pages': output.get('total_pages', 0)})}\n\n"
@@ -431,14 +431,14 @@ async def stream_book(book_id: str, token: dict = Depends(verify_firebase_token)
                     error_msg = output.get("error", "Unknown error")
                     yield f"data: {json.dumps({'type': 'error', 'error': error_msg})}\n\n"
 
-            pdf_cache.pop(book_id, None)
-
         except Exception as e:
             import traceback
 
             print(f"[ERROR] Stream error: {e}")
             traceback.print_exc()
             yield f"data: {json.dumps({'type': 'error', 'error': 'An internal error occurred while streaming the book'})}\n\n"
+        finally:
+            pdf_cache.pop(book_id, None)
 
     return StreamingResponse(
         generate_stream(),

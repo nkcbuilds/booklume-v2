@@ -110,8 +110,8 @@ export function CozyReaderChat({
                         ✨ TRY ASKING:
                       </p>
                       <ul className={`text-xs font-semibold space-y-1 ${brightness === 'day' ? 'text-[#52525B]' : 'text-[#D6D3D1]'}`}>
-                        <li>• What's the significance of the lighthouse?</li>
-                        <li>• Tell me about the artist</li>
+                        <li>• Who is the main character?</li>
+                        <li>• Summarize the plot of the first chapter</li>
                         <li>• What are the themes of this story?</li>
                       </ul>
                     </div>

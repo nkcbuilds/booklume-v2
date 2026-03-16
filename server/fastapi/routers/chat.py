@@ -59,10 +59,15 @@ async def debate(request: DebateRequest, token: dict = Depends(verify_firebase_t
 
     if not cache_resource_name:
         pages = []
+        current_len = 0
         for page_doc in book_ref.collection("pages").order_by("page_number").stream():
-            pages.append(page_doc.to_dict().get("text_content", ""))
+            content = page_doc.to_dict().get("text_content", "")
+            pages.append(content)
+            current_len += len(content)
+            if current_len > 50000:
+                break
 
-        book_context = "\n\n".join(pages)
+        book_context = "\n\n".join(pages)[:50000]
 
         from agents.base import Agent, AgentConfig
 
@@ -110,10 +115,15 @@ async def debate_stream(
         raise HTTPException(status_code=403, detail="Access denied")
 
     pages = []
+    current_len = 0
     for page_doc in book_ref.collection("pages").order_by("page_number").stream():
-        pages.append(page_doc.to_dict().get("text_content", ""))
+        content = page_doc.to_dict().get("text_content", "")
+        pages.append(content)
+        current_len += len(content)
+        if current_len > 50000:
+            break
 
-    book_context = "\n\n".join(pages)
+    book_context = "\n\n".join(pages)[:50000]
 
     async def generate_stream():
         try:

@@ -150,8 +150,6 @@ Goal: improve maintainability and reduce frontend bundle weight.
 - Backend CORS is currently misconfigured
 - Pipeline trigger protection can fail open if token is unset
 - Runtime media exposure needs access control
-- Frontend bundle is still large and needs code splitting later
-- `server/fastapi/worker.py` is still an untracked/needs-decision file
 
 ## Guardrails
 

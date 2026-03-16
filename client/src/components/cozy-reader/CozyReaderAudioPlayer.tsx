@@ -120,7 +120,7 @@ export function CozyReaderAudioPlayer({
 
                 <div className="absolute bottom-0 left-0 right-0 p-6">
                   <h2 className="text-2xl font-black text-white mb-1" style={{ fontFamily: 'Georgia, serif' }}>
-                    {bookTitle || 'The Lighthouse Keeper\'s Daughter'}
+                    {bookTitle || 'Your Book'}
                   </h2>
                   <p className="text-sm font-semibold text-[#A8A29E]">
                     {leftPage ? `Page ${leftPage.pageNumber}` : ''}
@@ -177,7 +177,7 @@ export function CozyReaderAudioPlayer({
                                 : 'Not Started'}
                   </span>
                   <span className="text-xs font-bold text-[#A8A29E]">
-                    {currentPart ? `Page ${currentPart.page_number}` : `Spread ${currentSpread + 1} of ${totalSpreads}`}
+                    {currentPart ? `Page ${currentPart.page_number}` : totalSpreads === 0 ? 'Loading...' : `Spread ${currentSpread + 1} of ${totalSpreads}`}
                   </span>
                 </div>
               </div>
@@ -210,7 +210,7 @@ export function CozyReaderAudioPlayer({
 
                   <button
                     onClick={goToNextPage}
-                    disabled={currentSpread === totalSpreads - 1}
+                    disabled={totalSpreads === 0 || currentSpread === totalSpreads - 1}
                     className="w-12 h-12 rounded-full bg-[#2A2520] border-3 border-[#52443A] hover:border-[#A78BFA] hover:bg-[#3A342E] transition-all flex items-center justify-center shadow-[4px_4px_0px_0px_rgba(0,0,0,0.5)] hover:shadow-[6px_6px_0px_0px_rgba(0,0,0,0.5)] hover:translate-x-[-2px] hover:translate-y-[-2px] disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:translate-x-0 disabled:hover:translate-y-0"
                   >
                     <SkipForward className="w-5 h-5 text-white" strokeWidth={2.5} />
@@ -268,7 +268,7 @@ export function CozyReaderAudioPlayer({
                     className="w-full flex items-center justify-between px-4 py-3 rounded-lg border-3 border-[#52443A] bg-[#2A2520] hover:bg-[#3A342E] transition-all text-white font-bold text-sm shadow-[3px_3px_0px_0px_rgba(0,0,0,0.5)] hover:shadow-[4px_4px_0px_0px_rgba(0,0,0,0.5)] hover:translate-x-[-1px] hover:translate-y-[-1px]"
                   >
                     <span className="text-[#A8A29E]">SPREADS</span>
-                    <span className="text-white">{currentSpread + 1}/{totalSpreads}</span>
+                    <span className="text-white">{totalSpreads === 0 ? '0/0' : `${currentSpread + 1}/${totalSpreads}`}</span>
                   </button>
 
                   <AnimatePresence>
