@@ -80,7 +80,7 @@ class BookService:
             self._imagen_model = ImageGenerationModel.from_pretrained(self.imagen_model_name)
         return self._imagen_model
     
-    def _generate_image(self, prompt: str) -> Optional[str]:
+    def _generate_image(self, prompt: str, aspect_ratio: str = "16:9") -> Optional[str]:
         """
         Generate an image using Imagen 4.0 Fast.
         
@@ -106,7 +106,7 @@ No text or words in the image."""
             response = model.generate_images(
                 prompt=styled_prompt,
                 number_of_images=1,
-                aspect_ratio="16:9",  # Wide aspect for inline images
+                aspect_ratio=aspect_ratio,
                 negative_prompt="text, words, letters, watermark, signature, low quality",
                 person_generation="allow_all",
                 safety_filter_level="block_some",
@@ -134,10 +134,10 @@ No text or words in the image."""
             print(f"[BOOK_SERVICE] ❌ Image generation failed: {e}")
             return None
     
-    async def _generate_image_async(self, prompt: str) -> Optional[str]:
+    async def _generate_image_async(self, prompt: str, aspect_ratio: str = "16:9") -> Optional[str]:
         """Async wrapper for image generation."""
         loop = asyncio.get_event_loop()
-        return await loop.run_in_executor(None, self._generate_image, prompt)
+        return await loop.run_in_executor(None, self._generate_image, prompt, aspect_ratio)
     
     def _calculate_image_positions(self, total_pages: int, max_images: int = 6) -> List[int]:
         """

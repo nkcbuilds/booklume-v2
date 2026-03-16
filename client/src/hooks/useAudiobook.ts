@@ -10,9 +10,13 @@ export interface AudioPart {
     speaker_label: string;
     speaker_confidence: number;
     voice_name: string;
+    voice_role?: string;
     text: string;
     status: string;
     audio_url?: string | null;
+    audio_engine?: string;
+    audio_version?: string;
+    language?: string;
 }
 
 export interface AudioSegment {
@@ -24,6 +28,9 @@ export interface AudioSegment {
     status: string;
     script_preview: string;
     parts: AudioPart[];
+    audio_engine?: string;
+    audio_version?: string;
+    language?: string;
 }
 
 export interface UseAudiobookReturn {

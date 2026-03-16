@@ -13,6 +13,9 @@ export interface InlineImage {
     imageUrl: string;
     imagePrompt: string;
     isLoading: boolean;
+    layout?: 'inline' | 'hero';
+    insertAfterParagraph?: number;
+    placementMode?: string;
 }
 
 export interface BookPage {
@@ -22,6 +25,9 @@ export interface BookPage {
     imageUrl?: string;
     imagePrompt?: string;
     imageStatus?: string;
+    imageLayout?: 'inline' | 'hero';
+    imageInsertAfterParagraph?: number;
+    imagePlacementMode?: string;
     chapterId?: string | null;
     sceneIds?: string[];
     paragraphs?: string[];
@@ -40,6 +46,32 @@ export interface BookContent {
     pdfPages: BookPage[];
 }
 
+export interface BookCapabilities {
+    read?: 'pending' | 'ready';
+    chat?: 'pending' | 'ready';
+    images?: 'pending' | 'partial' | 'ready' | 'error';
+    audio?: 'pending' | 'starter_ready' | 'partial' | 'ready' | 'error';
+}
+
+export interface PipelinePhaseState {
+    status?: string;
+    progress?: number;
+    started_at?: string | null;
+    finished_at?: string | null;
+    error?: string | null;
+}
+
+export interface BookPipelineStatus {
+    lifecycle_status: string;
+    reader_ready: boolean;
+    visible_page_count: number;
+    page_count: number;
+    capabilities: BookCapabilities;
+    phases: Record<string, PipelinePhaseState>;
+    active_jobs: Array<{ job_id: string; job_type: string; status: string; priority: string; attempt: number }>;
+    last_error?: string | null;
+}
+
 export interface UseBookStreamReturn {
     pages: BookPage[];
     bookContent: BookContent;
@@ -48,6 +80,7 @@ export interface UseBookStreamReturn {
     error: string | null;
     progress: number;
     totalPdfPages: number;
+    status: BookPipelineStatus | null;
     startStream: (bookId: string) => Promise<void>;
     stopStream: () => void;
 }
@@ -75,6 +108,9 @@ function normalizePages(data: any[]): BookPage[] {
         imageUrl: page.imageUrl || undefined,
         imagePrompt: page.imagePrompt || undefined,
         imageStatus: page.imageStatus || undefined,
+        imageLayout: page.imageLayout || undefined,
+        imageInsertAfterParagraph: typeof page.imageInsertAfterParagraph === 'number' ? page.imageInsertAfterParagraph : undefined,
+        imagePlacementMode: page.imagePlacementMode || undefined,
         chapterId: page.chapterId || null,
         sceneIds: page.sceneIds || [],
         paragraphs: page.paragraphs || [],
@@ -84,6 +120,9 @@ function normalizePages(data: any[]): BookPage[] {
                 imageUrl: page.imageUrl || '',
                 imagePrompt: page.imagePrompt || '',
                 isLoading: page.imageStatus !== 'generated',
+                layout: page.imageLayout || 'inline',
+                insertAfterParagraph: typeof page.imageInsertAfterParagraph === 'number' ? page.imageInsertAfterParagraph : 0,
+                placementMode: page.imagePlacementMode || 'between_paragraphs',
             }
             : undefined,
     }));
@@ -101,6 +140,7 @@ export function useBookStream(): UseBookStreamReturn {
     const [error, setError] = useState<string | null>(null);
     const [progress, setProgress] = useState(0);
     const [totalPdfPages, setTotalPdfPages] = useState(0);
+    const [status, setStatus] = useState<BookPipelineStatus | null>(null);
 
     const pollTimeoutRef = useRef<number | null>(null);
     const stoppedRef = useRef(false);
@@ -124,6 +164,7 @@ export function useBookStream(): UseBookStreamReturn {
         setCurrentPage(0);
         setProgress(0);
         setTotalPdfPages(0);
+        setStatus(null);
 
         const token = await getAuthToken();
         if (!token) {
@@ -160,16 +201,31 @@ export function useBookStream(): UseBookStreamReturn {
                 setBookContent(buildBookContent(normalizedPages));
                 setTotalPdfPages(statusData.page_count || normalizedPages.length);
                 setCurrentPage(normalizedPages.length > 0 ? normalizedPages[normalizedPages.length - 1].pageNumber : 0);
+                const nextStatus: BookPipelineStatus = {
+                    lifecycle_status: statusData.lifecycle_status || statusData.status || 'uploaded',
+                    reader_ready: Boolean(statusData.reader_ready),
+                    visible_page_count: statusData.visible_page_count || normalizedPages.length,
+                    page_count: statusData.page_count || normalizedPages.length,
+                    capabilities: statusData.capabilities || {},
+                    phases: statusData.phases || {},
+                    active_jobs: statusData.active_jobs || [],
+                    last_error: statusData.last_error || null,
+                };
+                setStatus(nextStatus);
 
-                const stages = Object.values(statusData.processing_stages || {}) as Array<{ status?: string }>;
-                const completed = stages.filter((stage) => stage.status === 'completed').length;
-                const inProgress = stages.some((stage) => stage.status === 'in_progress');
-                const nextProgress = stages.length
-                    ? Math.round(((completed + (inProgress ? 0.5 : 0)) / stages.length) * 100)
-                    : 100;
-                setProgress(statusData.status === 'fully_enriched' ? 100 : nextProgress);
+                const phaseProgress = Object.values(nextStatus.phases || {}).reduce((best, phase) => {
+                    const progressValue = typeof phase.progress === 'number' ? phase.progress : 0;
+                    return Math.max(best, progressValue);
+                }, 0);
+                const visibleProgress = nextStatus.page_count > 0
+                    ? Math.round((nextStatus.visible_page_count / nextStatus.page_count) * 100)
+                    : 0;
+                const nextProgress = nextStatus.lifecycle_status === 'complete'
+                    ? 100
+                    : Math.max(visibleProgress, phaseProgress);
+                setProgress(nextProgress);
 
-                const shouldContinue = !['fully_enriched', 'failed'].includes(statusData.status);
+                const shouldContinue = !['complete', 'failed'].includes(nextStatus.lifecycle_status);
                 setIsStreaming(shouldContinue);
 
                 if (shouldContinue && !stoppedRef.current) {
@@ -193,6 +249,7 @@ export function useBookStream(): UseBookStreamReturn {
         error,
         progress,
         totalPdfPages,
+        status,
         startStream,
         stopStream,
     };

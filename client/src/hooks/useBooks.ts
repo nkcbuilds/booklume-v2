@@ -14,6 +14,14 @@ export interface Book {
     page_count: number;
     created_at: string | null;
     has_cache: boolean;
+    reader_ready?: boolean;
+    lifecycle_status?: string;
+    capabilities?: {
+        read?: 'pending' | 'ready';
+        chat?: 'pending' | 'ready';
+        images?: 'pending' | 'partial' | 'ready' | 'error';
+        audio?: 'pending' | 'starter_ready' | 'partial' | 'ready' | 'error';
+    };
     status?: string;
     feature_state?: {
         reader_ready?: boolean;

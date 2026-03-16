@@ -144,6 +144,8 @@ export default function LibraryView({ onBack, onOpenBook, onViewProfile, onUpgra
           {/* Existing Books (Real Data) */}
           {!isLoading && books.map((book, index) => {
             const isDeleting = isDeletingId === book.id;
+            const lifecycle = book.lifecycle_status || book.status || 'uploaded';
+            const openLabel = book.reader_ready ? 'Open now' : lifecycle === 'failed' ? 'Needs attention' : 'Preparing...';
             return (
               <motion.div
                 key={book.id}
@@ -183,7 +185,21 @@ export default function LibraryView({ onBack, onOpenBook, onViewProfile, onUpgra
                   <div className="w-full mt-4 pt-4 border-t-2 border-[#E5E1D8]">
                     <div className="flex items-center justify-between text-xs font-bold text-[#A1A1AA]">
                       <span>{book.page_count} pages</span>
-                      <span>{book.has_cache ? '✓ Ready' : 'Processing...'}</span>
+                      <span>{openLabel}</span>
+                    </div>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <span className={`rounded-full border-2 px-2 py-1 text-[10px] font-black uppercase tracking-wide ${book.reader_ready ? 'border-[#22C55E] bg-[#DCFCE7] text-[#166534]' : 'border-[#D4D4D8] bg-[#F4F4F5] text-[#71717A]'}`}>
+                        Read
+                      </span>
+                      <span className={`rounded-full border-2 px-2 py-1 text-[10px] font-black uppercase tracking-wide ${book.capabilities?.chat === 'ready' ? 'border-[#22C55E] bg-[#DCFCE7] text-[#166534]' : 'border-[#D4D4D8] bg-[#F4F4F5] text-[#71717A]'}`}>
+                        Chat
+                      </span>
+                      <span className={`rounded-full border-2 px-2 py-1 text-[10px] font-black uppercase tracking-wide ${(book.capabilities?.images === 'ready' || book.capabilities?.images === 'partial') ? 'border-[#22C55E] bg-[#DCFCE7] text-[#166534]' : 'border-[#D4D4D8] bg-[#F4F4F5] text-[#71717A]'}`}>
+                        Images
+                      </span>
+                      <span className={`rounded-full border-2 px-2 py-1 text-[10px] font-black uppercase tracking-wide ${book.capabilities?.audio && book.capabilities.audio !== 'pending' ? 'border-[#22C55E] bg-[#DCFCE7] text-[#166534]' : 'border-[#D4D4D8] bg-[#F4F4F5] text-[#71717A]'}`}>
+                        Audio
+                      </span>
                     </div>
                   </div>
                 </button>

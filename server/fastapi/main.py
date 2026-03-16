@@ -4,6 +4,7 @@ Handles PDF parsing, Gemini 3 integration, and AI features
 """
 
 import os
+import base64
 import json
 import uuid
 import asyncio
@@ -11,7 +12,7 @@ from typing import Optional
 from pathlib import Path
 from datetime import datetime, timezone
 
-from fastapi import FastAPI, Depends, HTTPException, status, UploadFile, File, BackgroundTasks, Form
+from fastapi import FastAPI, Depends, HTTPException, status, UploadFile, File, BackgroundTasks, Form, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.responses import StreamingResponse
@@ -25,7 +26,8 @@ load_dotenv()
 import firebase_admin
 from firebase_admin import credentials, auth, firestore, storage
 
-from services import CanonicalBookPipeline, ReaderAIService, PIPELINE_STAGE_ORDER
+from services import CanonicalBookPipeline, ReaderAIService
+from services.canonical_pipeline import AUDIO_ENGINE, AUDIO_LANGUAGE, AUDIO_VERSION, PIPELINE_PUSH_TOKEN
 
 # ============================================
 # Firebase Admin SDK Initialization
@@ -33,19 +35,26 @@ from services import CanonicalBookPipeline, ReaderAIService, PIPELINE_STAGE_ORDE
 cred_path = os.getenv("GOOGLE_APPLICATION_CREDENTIALS")
 project_id = os.getenv("GCP_PROJECT_ID")
 
-# Storage bucket configuration
-# Use the explicit bucket name provided by user
-STORAGE_BUCKET = "booklume_storage"
+# Storage bucket configuration.
+# The backend bucket should match the Firebase / GCS bucket provisioned for the same project.
+STORAGE_BUCKET = (
+    os.getenv("FIREBASE_STORAGE_BUCKET")
+    or (f"{project_id}.firebasestorage.app" if project_id else "")
+).strip()
 
 if cred_path and Path(cred_path).exists():
     cred = credentials.Certificate(cred_path)
-    firebase_admin.initialize_app(cred, {
-        'storageBucket': STORAGE_BUCKET
-    })
+    firebase_options = {}
+    if STORAGE_BUCKET:
+        firebase_options["storageBucket"] = STORAGE_BUCKET
+
+    firebase_admin.initialize_app(cred, firebase_options)
     db = firestore.client()
     print("? Firebase Admin SDK initialized")
     if STORAGE_BUCKET:
         print(f"? Storage bucket configured: {STORAGE_BUCKET}")
+    else:
+        print("?? Storage bucket not configured. Image persistence to Cloud Storage is disabled.")
 else:
     db = None
     print("??  Firebase credentials not found. Authentication will not work.")
@@ -184,6 +193,11 @@ def ensure_book_owner(book_id: str, user_id: str):
     return book_ref, book_doc, book_data
 
 
+def verify_pipeline_request(request: Request) -> None:
+    if PIPELINE_PUSH_TOKEN and request.headers.get("x-pipeline-token") != PIPELINE_PUSH_TOKEN:
+        raise HTTPException(status_code=401, detail="Invalid pipeline token")
+
+
 # ============================================
 # Models
 # ============================================
@@ -218,6 +232,9 @@ class BookListItem(BaseModel):
     page_count: int
     created_at: str
     has_cache: bool
+    reader_ready: bool = False
+    lifecycle_status: str = "uploaded"
+    capabilities: dict = {}
 
 
 class BasicDefinitionRequest(BaseModel):
@@ -281,11 +298,18 @@ class ReaderPosition(BaseModel):
 
 class BookStatusResponse(BaseModel):
     book_id: str
+    lifecycle_status: str
+    reader_ready: bool
+    visible_page_count: int = 0
+    page_count: int = 0
+    capabilities: dict
+    phases: dict
+    active_jobs: list[dict]
+    last_error: Optional[str] = None
     status: str
     processing_stage: Optional[str] = None
     processing_stages: dict
     feature_state: dict
-    page_count: int = 0
     chapters: int = 0
     images: int = 0
     audio_segments: int = 0
@@ -298,9 +322,26 @@ class ImageAssetsResponse(BaseModel):
 
 class AudioManifestResponse(BaseModel):
     book_id: str
-    status: str
+    lifecycle_status: str
     generation_started: bool
+    audio_engine: Optional[str] = None
+    audio_version: Optional[str] = None
+    audio_language: Optional[str] = None
+    voice_cast: Optional[dict] = None
     segments: list[dict]
+
+
+class BookPipelineResponse(BaseModel):
+    book_id: str
+    lifecycle_status: str
+    reader_ready: bool
+    visible_page_count: int = 0
+    page_count: int = 0
+    capabilities: dict
+    phases: dict
+    active_jobs: list[dict]
+    last_error: Optional[str] = None
+    jobs: list[dict]
 
 
 class SelectionExplainRequest(BaseModel):
@@ -380,13 +421,8 @@ async def create_uploaded_book_record(
     author = metadata.get("author") or "Unknown Author"
     pdf_storage_path = pipeline_service.save_uploaded_pdf(book_id, file.filename, content)
     sign_in_provider = token.get("firebase", {}).get("sign_in_provider")
-    stage_map = {
-        stage: {
-            "status": "pending" if stage != "upload_store" else "completed",
-            "updated_at": datetime.utcnow(),
-        }
-        for stage in PIPELINE_STAGE_ORDER
-    }
+    artifact_version = f"{datetime.utcnow().strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:8]}"
+    initial_pipeline_state = pipeline_service.build_initial_book_state()
 
     db.collection("books").document(book_id).set(
         {
@@ -396,11 +432,29 @@ async def create_uploaded_book_record(
             "author": author,
             "page_count": page_count,
             "created_at": datetime.utcnow(),
-            "status": "uploaded",
-            "processing_stage": "upload_store",
-            "processing_stages": stage_map,
-            "feature_state": pipeline_service.compute_feature_state({"status": "uploaded"}),
+            "artifact_version": artifact_version,
+            "status": initial_pipeline_state["status"],
+            "lifecycle_status": initial_pipeline_state["lifecycle_status"],
+            "reader_ready": initial_pipeline_state["reader_ready"],
+            "visible_page_count": initial_pipeline_state["visible_page_count"],
+            "processing_stage": "ingest_pdf",
+            "processing_stages": initial_pipeline_state["phases"],
+            "phases": initial_pipeline_state["phases"],
+            "capabilities": initial_pipeline_state["capabilities"],
+            "active_jobs": [],
+            "feature_state": initial_pipeline_state["feature_state"],
             "pdf_storage_path": pdf_storage_path,
+            "audio_engine": AUDIO_ENGINE,
+            "audio_version": AUDIO_VERSION,
+            "audio_language": AUDIO_LANGUAGE,
+            "audio_generation_started": False,
+            "audio_reset_required": False,
+            "voice_cast": {},
+            "visual_style_bible": {},
+            "image_plan_scene_ids": [],
+            "image_plan": [],
+            "audio_plan": [],
+            "audio_plan_total": 0,
         }
     )
 
@@ -433,20 +487,27 @@ async def get_book_status(
     token: dict = Depends(verify_firebase_token),
 ):
     _, _, book_data = ensure_book_owner(book_id, token.get("uid"))
-    if pipeline_service and book_data.get("status") not in {"fully_enriched", "failed"}:
-        await pipeline_service.ensure_book_processing(book_id)
-
     book_ref = db.collection("books").document(book_id)
     image_count = sum(1 for _ in book_ref.collection("image_assets").stream())
     audio_count = sum(1 for _ in book_ref.collection("audio_segments").stream())
     chapter_count = sum(1 for _ in book_ref.collection("chapters").stream())
     refreshed = book_ref.get().to_dict()
+    active_jobs = pipeline_service.list_active_jobs(book_id) if pipeline_service else refreshed.get("active_jobs", [])
+    if pipeline_service:
+        book_ref.set({"active_jobs": active_jobs}, merge=True)
 
     return BookStatusResponse(
         book_id=book_id,
-        status=refreshed.get("status", "uploaded"),
+        lifecycle_status=refreshed.get("lifecycle_status", refreshed.get("status", "uploaded")),
+        reader_ready=refreshed.get("reader_ready", False),
+        visible_page_count=refreshed.get("visible_page_count", 0),
         processing_stage=refreshed.get("processing_stage"),
-        processing_stages=refreshed.get("processing_stages", {}),
+        processing_stages=refreshed.get("processing_stages", refreshed.get("phases", {})),
+        phases=refreshed.get("phases", {}),
+        active_jobs=active_jobs,
+        last_error=refreshed.get("last_error"),
+        capabilities=refreshed.get("capabilities", {}),
+        status=refreshed.get("status", refreshed.get("lifecycle_status", "uploaded")),
         feature_state=refreshed.get("feature_state", {}),
         page_count=refreshed.get("page_count", 0),
         chapters=chapter_count,
@@ -461,9 +522,6 @@ async def get_book_images(
     token: dict = Depends(verify_firebase_token),
 ):
     book_ref, _, book_data = ensure_book_owner(book_id, token.get("uid"))
-    if pipeline_service and book_data.get("status") not in {"fully_enriched", "failed"}:
-        await pipeline_service.ensure_book_processing(book_id)
-
     assets = [doc.to_dict() for doc in book_ref.collection("image_assets").order_by("page_anchor").stream()]
     return ImageAssetsResponse(book_id=book_id, assets=assets)
 
@@ -474,11 +532,17 @@ async def get_audio_manifest(
     token: dict = Depends(verify_firebase_token),
 ):
     book_ref, _, book_data = ensure_book_owner(book_id, token.get("uid"))
+    if pipeline_service:
+        book_data, _ = pipeline_service.invalidate_legacy_audio_if_needed(book_id, book_ref, book_data)
     segments = [doc.to_dict() for doc in book_ref.collection("audio_segments").order_by("page_start").stream()]
     return AudioManifestResponse(
         book_id=book_id,
-        status=book_data.get("status", "uploaded"),
+        lifecycle_status=book_data.get("lifecycle_status", book_data.get("status", "uploaded")),
         generation_started=book_data.get("audio_generation_started", False),
+        audio_engine=book_data.get("audio_engine"),
+        audio_version=book_data.get("audio_version"),
+        audio_language=book_data.get("audio_language"),
+        voice_cast=book_data.get("voice_cast"),
         segments=segments,
     )
 
@@ -491,8 +555,46 @@ async def generate_audio_manifest(
     ensure_book_owner(book_id, token.get("uid"))
     if not pipeline_service:
         raise HTTPException(status_code=503, detail="Pipeline service unavailable")
-    await pipeline_service.ensure_remaining_audio(book_id)
-    return {"status": "queued"}
+    jobs = await pipeline_service.ensure_remaining_audio(book_id)
+    return {"status": "queued", "jobs_created": len(jobs), "job_ids": [job["job_id"] for job in jobs]}
+
+
+@app.get("/api/books/{book_id}/pipeline", response_model=BookPipelineResponse)
+async def get_book_pipeline(
+    book_id: str,
+    token: dict = Depends(verify_firebase_token),
+):
+    book_ref, _, book_data = ensure_book_owner(book_id, token.get("uid"))
+    active_jobs = pipeline_service.list_active_jobs(book_id) if pipeline_service else []
+    jobs = []
+    if db:
+        for doc in db.collection("pipeline_jobs").where("book_id", "==", book_id).stream():
+            data = doc.to_dict()
+            jobs.append(
+                {
+                    "job_id": data.get("job_id"),
+                    "job_type": data.get("job_type"),
+                    "status": data.get("status"),
+                    "priority": data.get("priority"),
+                    "attempt": data.get("attempt", 0),
+                    "error": data.get("error"),
+                    "parent_job_id": data.get("parent_job_id"),
+                }
+            )
+    jobs.sort(key=lambda item: (item.get("job_type") or "", item.get("job_id") or ""))
+    refreshed = book_ref.get().to_dict()
+    return BookPipelineResponse(
+        book_id=book_id,
+        lifecycle_status=refreshed.get("lifecycle_status", refreshed.get("status", "uploaded")),
+        reader_ready=refreshed.get("reader_ready", False),
+        visible_page_count=refreshed.get("visible_page_count", 0),
+        page_count=refreshed.get("page_count", 0),
+        capabilities=refreshed.get("capabilities", {}),
+        phases=refreshed.get("phases", {}),
+        active_jobs=active_jobs,
+        last_error=refreshed.get("last_error"),
+        jobs=jobs,
+    )
 
 
 @app.post("/api/books/{book_id}/selection/explain", response_model=SelectionExplainResponse)
@@ -515,6 +617,33 @@ async def explain_selection(
         definition=result["definition"],
         story_context=result["story_context"],
     )
+
+
+@app.post("/internal/pipeline/jobs/{job_id}/run")
+async def run_pipeline_job(job_id: str, request: Request):
+    verify_pipeline_request(request)
+    if not pipeline_service:
+        raise HTTPException(status_code=503, detail="Pipeline service unavailable")
+    result = await pipeline_service.run_job(job_id)
+    return result
+
+
+@app.post("/internal/pipeline/pubsub")
+async def process_pipeline_pubsub(request: Request):
+    verify_pipeline_request(request)
+    if not pipeline_service:
+        raise HTTPException(status_code=503, detail="Pipeline service unavailable")
+    body = await request.json()
+    message = body.get("message") or {}
+    data = message.get("data")
+    if not data:
+        raise HTTPException(status_code=400, detail="Missing Pub/Sub message data")
+    decoded = json.loads(base64.b64decode(data).decode("utf-8"))
+    job_id = decoded.get("job_id")
+    if not job_id:
+        raise HTTPException(status_code=400, detail="Missing job_id")
+    result = await pipeline_service.run_job(job_id)
+    return {"acknowledged": True, "result": result}
 
 
 @app.post("/api/books/{book_id}/chat", response_model=SmartChatResponse)
@@ -572,14 +701,18 @@ async def list_books(token: dict = Depends(verify_firebase_token)):
     
     for doc in docs:
         data = doc.to_dict()
+        capabilities = data.get("capabilities", {})
         books.append({
             "id": doc.id,
             "title": data.get("title", "Untitled"),
             "author": data.get("author", "Unknown"),
             "page_count": data.get("page_count", 0),
             "created_at": data.get("created_at").isoformat() if data.get("created_at") else None,
-            "has_cache": data.get("feature_state", {}).get("reader_ready", False),
-            "status": data.get("status", "uploaded"),
+            "has_cache": data.get("reader_ready", False),
+            "reader_ready": data.get("reader_ready", False),
+            "lifecycle_status": data.get("lifecycle_status", data.get("status", "uploaded")),
+            "status": data.get("status", data.get("lifecycle_status", "uploaded")),
+            "capabilities": capabilities,
             "feature_state": data.get("feature_state", {}),
         })
     
@@ -621,6 +754,9 @@ async def delete_book(
     ]:
         for doc in book_ref.collection(collection_name).stream():
             doc.reference.delete()
+
+    for job_doc in db.collection("pipeline_jobs").where("book_id", "==", book_id).stream():
+        job_doc.reference.delete()
         
     # Delete the book document
     book_ref.delete()
@@ -645,9 +781,6 @@ async def get_book_pages(
     """
     book_ref, _, book_data = ensure_book_owner(book_id, token.get("uid"))
 
-    if pipeline_service and book_data.get("status") not in {"fully_enriched", "failed"}:
-        await pipeline_service.ensure_book_processing(book_id)
-
     image_assets = [doc.to_dict() for doc in book_ref.collection("image_assets").stream()]
     image_by_page = {asset.get("page_anchor"): asset for asset in image_assets if asset.get("page_anchor")}
 
@@ -666,6 +799,9 @@ async def get_book_pages(
                 "imageUrl": page_asset.get("image_url") if page_asset else None,
                 "imagePrompt": page_asset.get("prompt_pack", {}).get("prompt_pack") if page_asset else None,
                 "imageStatus": page_asset.get("status") if page_asset else None,
+                "imageLayout": page_asset.get("layout") if page_asset else None,
+                "imageInsertAfterParagraph": page_asset.get("paragraph_anchor") if page_asset else None,
+                "imagePlacementMode": page_asset.get("placement_mode") if page_asset else None,
             }
         )
 
@@ -673,7 +809,11 @@ async def get_book_pages(
     return {
         "book_id": book_id,
         "title": refreshed.get("title", "Untitled"),
-        "status": refreshed.get("status", "uploaded"),
+        "status": refreshed.get("status", refreshed.get("lifecycle_status", "uploaded")),
+        "lifecycle_status": refreshed.get("lifecycle_status", refreshed.get("status", "uploaded")),
+        "reader_ready": refreshed.get("reader_ready", False),
+        "visible_page_count": refreshed.get("visible_page_count", 0),
+        "capabilities": refreshed.get("capabilities", {}),
         "feature_state": refreshed.get("feature_state", {}),
         "pages": pages,
     }
@@ -903,7 +1043,10 @@ async def get_book(
         "title": book_data.get("title"),
         "author": book_data.get("author"),
         "page_count": book_data.get("page_count"),
-        "status": book_data.get("status"),
+        "status": book_data.get("status", book_data.get("lifecycle_status")),
+        "lifecycle_status": book_data.get("lifecycle_status", book_data.get("status")),
+        "reader_ready": book_data.get("reader_ready", False),
+        "capabilities": book_data.get("capabilities", {}),
         "pages": pages,
     }
 
