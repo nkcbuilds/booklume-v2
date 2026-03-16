@@ -333,7 +333,13 @@ class CanonicalBookPipeline:
         except Exception as e:
             # If the document does not exist, update will fail.
             # This acts as consistency protection against recreating a deleted book.
-            pass
+            import logging
+
+            logging.warning(
+                "Tombstone protection: failed to update book %s (likely deleted)",
+                book_id,
+                exc_info=e,
+            )
 
     def _set_phase_state(
         self,

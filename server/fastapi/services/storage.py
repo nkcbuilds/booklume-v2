@@ -9,7 +9,7 @@ from config import settings
 
 class StorageService:
     def __init__(self):
-        self.bucket_name = settings.firebase_storage_bucket
+        self.bucket_name = str(settings.firebase_storage_bucket or "")
         self.use_local = self.bucket_name.lower() in ("local", "none", "")
         self.runtime_dir = Path(__file__).resolve().parents[2] / "runtime_data"
         self._bucket = None
@@ -19,9 +19,17 @@ class StorageService:
             try:
                 self._bucket = firebase_storage.bucket()
             except Exception as e:
-                print(f"Warning: Failed to initialize Firebase storage bucket: {e}")
+                import logging
+
+                logging.exception(
+                    f"Failed to initialize Firebase storage bucket, falling back to local: {e}"
+                )
                 self.use_local = True
         return self._bucket
+
+    def get_url(self, book_id: str, relative_path: str) -> str:
+        """Get the URL for a runtime asset."""
+        return f"/runtime/books/{book_id}/{relative_path.lstrip('/')}"
 
     def save_file(
         self,

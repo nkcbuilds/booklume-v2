@@ -25,7 +25,7 @@ from fastapi import (
 )
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from fastapi.responses import StreamingResponse, FileResponse
+from fastapi.responses import StreamingResponse, FileResponse, Response
 from pydantic import BaseModel
 from dotenv import load_dotenv
 
@@ -286,12 +286,8 @@ async def serve_runtime_media(
     if content is None:
         raise HTTPException(status_code=404, detail="File not found")
 
-    from pathlib import Path
-
     suffix = Path(file_path).suffix.lower()
     media_type = _RUNTIME_MEDIA_TYPES.get(suffix, "application/octet-stream")
-
-    from fastapi.responses import Response
 
     return Response(content=content, media_type=media_type)
 
