@@ -3,6 +3,7 @@ import shutil
 from pathlib import Path
 from typing import Optional
 from firebase_admin import storage as firebase_storage
+from google.api_core import exceptions as gcloud_exceptions
 
 from config import settings
 
@@ -14,17 +15,26 @@ class StorageService:
         self.runtime_dir = Path(__file__).resolve().parents[2] / "runtime_data"
         self._bucket = None
 
+    def _fallback_to_local(self, reason: str) -> None:
+        import logging
+
+        if not self.use_local:
+            logging.warning(
+                "Falling back to local runtime storage at %s: %s",
+                self.runtime_dir,
+                reason,
+            )
+        self.use_local = True
+        self._bucket = None
+
     def _get_bucket(self):
         if not self._bucket and not self.use_local:
             try:
                 self._bucket = firebase_storage.bucket()
             except Exception as e:
-                import logging
-
-                logging.exception(
-                    f"Failed to initialize Firebase storage bucket, falling back to local: {e}"
+                self._fallback_to_local(
+                    f"failed to initialize Firebase storage bucket: {e}"
                 )
-                self.use_local = True
         return self._bucket
 
     def get_url(self, book_id: str, relative_path: str) -> str:
@@ -42,29 +52,47 @@ class StorageService:
         bucket = self._get_bucket()
         if not self.use_local and bucket:
             blob_path = f"books/{book_id}/{relative_path.lstrip('/')}"
-            blob = bucket.blob(blob_path)
-            blob.upload_from_string(content, content_type=content_type)
-            return blob_path
+            try:
+                blob = bucket.blob(blob_path)
+                blob.upload_from_string(content, content_type=content_type)
+                return blob_path
+            except (
+                gcloud_exceptions.NotFound,
+                gcloud_exceptions.Forbidden,
+                gcloud_exceptions.GoogleAPIError,
+            ) as e:
+                self._fallback_to_local(f"cloud upload failed for bucket {self.bucket_name}: {e}")
         else:
-            file_path = self.runtime_dir / "books" / book_id / relative_path.lstrip("/")
-            file_path.parent.mkdir(parents=True, exist_ok=True)
-            file_path.write_bytes(content)
-            return str(file_path)
+            pass
+
+        file_path = self.runtime_dir / "books" / book_id / relative_path.lstrip("/")
+        file_path.parent.mkdir(parents=True, exist_ok=True)
+        file_path.write_bytes(content)
+        return str(file_path)
 
     def read_file(self, book_id: str, relative_path: str) -> Optional[bytes]:
         """Read a file from storage."""
         bucket = self._get_bucket()
         if not self.use_local and bucket:
-            blob_path = f"books/{book_id}/{relative_path.lstrip('/')}"
-            blob = bucket.blob(blob_path)
-            if not blob.exists():
-                return None
-            return blob.download_as_bytes()
+            try:
+                blob_path = f"books/{book_id}/{relative_path.lstrip('/')}"
+                blob = bucket.blob(blob_path)
+                if not blob.exists():
+                    return None
+                return blob.download_as_bytes()
+            except (
+                gcloud_exceptions.NotFound,
+                gcloud_exceptions.Forbidden,
+                gcloud_exceptions.GoogleAPIError,
+            ) as e:
+                self._fallback_to_local(f"cloud read failed for bucket {self.bucket_name}: {e}")
         else:
-            file_path = self.runtime_dir / "books" / book_id / relative_path.lstrip("/")
-            if not file_path.exists():
-                return None
-            return file_path.read_bytes()
+            pass
+
+        file_path = self.runtime_dir / "books" / book_id / relative_path.lstrip("/")
+        if not file_path.exists():
+            return None
+        return file_path.read_bytes()
 
     def get_file_stream(self, book_id: str, relative_path: str) -> Optional[bytes]:
         return self.read_file(book_id, relative_path)
@@ -82,17 +110,29 @@ class StorageService:
         """Delete all assets for a book matching a prefix."""
         bucket = self._get_bucket()
         if not self.use_local and bucket:
-            prefix = f"books/{book_id}/{prefix_path}"
-            blobs = bucket.list_blobs(prefix=prefix)
-            for blob in blobs:
-                blob.delete()
+            try:
+                prefix = f"books/{book_id}/{prefix_path}"
+                blobs = bucket.list_blobs(prefix=prefix)
+                for blob in blobs:
+                    blob.delete()
+                return
+            except (
+                gcloud_exceptions.NotFound,
+                gcloud_exceptions.Forbidden,
+                gcloud_exceptions.GoogleAPIError,
+            ) as e:
+                self._fallback_to_local(
+                    f"cloud delete failed for bucket {self.bucket_name}: {e}"
+                )
         else:
-            target_dir = self.runtime_dir / "books" / book_id / prefix_path
-            if target_dir.exists():
-                if target_dir.is_dir():
-                    shutil.rmtree(target_dir, ignore_errors=True)
-                else:
-                    target_dir.unlink(missing_ok=True)
+            pass
+
+        target_dir = self.runtime_dir / "books" / book_id / prefix_path
+        if target_dir.exists():
+            if target_dir.is_dir():
+                shutil.rmtree(target_dir, ignore_errors=True)
+            else:
+                target_dir.unlink(missing_ok=True)
 
 
 storage_service = StorageService()

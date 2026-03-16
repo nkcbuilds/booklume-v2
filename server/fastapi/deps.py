@@ -1,46 +1,57 @@
 import os
 from pathlib import Path
 from typing import Optional
-from fastapi import Depends, HTTPException, status, Request
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from pydantic import BaseModel
-from dotenv import load_dotenv
-
-load_dotenv()
 
 import firebase_admin
-from firebase_admin import credentials, auth, firestore, storage
+from dotenv import load_dotenv
+from fastapi import Depends, HTTPException, Request, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from firebase_admin import auth, credentials, firestore, storage
+from pydantic import BaseModel
 
 from services import CanonicalBookPipeline, ReaderAIService
 from services.canonical_pipeline import PIPELINE_PUSH_TOKEN
 
+BASE_DIR = Path(__file__).resolve().parent
+load_dotenv(BASE_DIR / ".env")
+
 # ============================================
 # Firebase Admin SDK Initialization
 # ============================================
-cred_path = os.getenv("GOOGLE_APPLICATION_CREDENTIALS")
-project_id = os.getenv("GCP_PROJECT_ID")
+cred_path_raw = (os.getenv("GOOGLE_APPLICATION_CREDENTIALS") or "").strip()
+cred_path = Path(cred_path_raw) if cred_path_raw else None
+if cred_path and not cred_path.is_absolute():
+    cred_path = (BASE_DIR / cred_path).resolve()
 
+project_id = (os.getenv("GCP_PROJECT_ID") or "").strip()
 STORAGE_BUCKET = (
     os.getenv("FIREBASE_STORAGE_BUCKET")
     or (f"{project_id}.firebasestorage.app" if project_id else "")
 ).strip()
 
-if cred_path and Path(cred_path).exists():
+if cred_path and cred_path.exists():
     if not firebase_admin._apps:
-        cred = credentials.Certificate(cred_path)
+        cred = credentials.Certificate(str(cred_path))
         firebase_options = {}
+        if project_id:
+            firebase_options["projectId"] = project_id
         if STORAGE_BUCKET:
             firebase_options["storageBucket"] = STORAGE_BUCKET
         firebase_admin.initialize_app(cred, firebase_options)
     db = firestore.client()
-    print("✓ Firebase Admin SDK initialized")
+    print("[Firebase] Admin SDK initialized")
+    print(f"[Firebase] Project ID: {firebase_admin.get_app().project_id}")
+    print(f"[Firebase] Credential path: {cred_path}")
     if STORAGE_BUCKET:
-        print(f"✓ Storage bucket configured: {STORAGE_BUCKET}")
+        print(f"[Firebase] Storage bucket configured: {STORAGE_BUCKET}")
     else:
-        print("⚠️ Storage bucket not configured.")
+        print("[Firebase] Storage bucket not configured.")
 else:
     db = None
-    print("⚠️ Firebase credentials not found.")
+    print(
+        "[Firebase] Credentials not found. "
+        f"Looked for: {cred_path if cred_path else 'GOOGLE_APPLICATION_CREDENTIALS not set'}"
+    )
 
 pipeline_service = CanonicalBookPipeline(db) if db else None
 reader_ai_service = ReaderAIService(db) if db else None
@@ -56,7 +67,7 @@ def upload_image_to_storage(
 
     try:
         if not STORAGE_BUCKET:
-            print("[STORAGE] ⚠️ Storage bucket not configured")
+            print("[STORAGE] Storage bucket not configured")
             return None
 
         bucket = storage.bucket()
@@ -73,16 +84,16 @@ def upload_image_to_storage(
                 or "uniform bucket-level access" in str(e).lower()
             ):
                 print(
-                    f"[STORAGE] ⚠️ Could not set ACL (Uniform Access enabled). Assuming bucket is public."
+                    "[STORAGE] Could not set ACL (Uniform Access enabled). Assuming bucket is public."
                 )
             else:
-                print(f"[STORAGE] ⚠️ Warning: make_public() failed: {e}")
+                print(f"[STORAGE] Warning: make_public() failed: {e}")
 
         public_url = blob.public_url
-        print(f"[STORAGE] ✓ Uploaded image for page {page_num}: {blob_name}")
+        print(f"[STORAGE] Uploaded image for page {page_num}: {blob_name}")
         return public_url
     except Exception as e:
-        print(f"[STORAGE] ❌ Failed to upload image: {e}")
+        print(f"[STORAGE] Failed to upload image: {e}")
         import traceback
 
         traceback.print_exc()
@@ -98,20 +109,40 @@ security = HTTPBearer()
 def verify_firebase_token(
     credentials: HTTPAuthorizationCredentials = Depends(security),
 ) -> dict:
+    if not firebase_admin._apps:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication service is not configured on the server",
+        )
+
     try:
-        token = credentials.credentials
-        decoded_token = auth.verify_id_token(token)
+        token = credentials.credentials.strip()
+        decoded_token = auth.verify_id_token(
+            token,
+            app=firebase_admin.get_app(),
+            clock_skew_seconds=60,
+        )
         return decoded_token
-    except auth.InvalidIdTokenError:
+    except auth.InvalidIdTokenError as exc:
+        print(
+            f"[Auth] Invalid token for project {firebase_admin.get_app().project_id}: {exc}"
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid authentication token",
         )
-    except auth.ExpiredIdTokenError:
+    except auth.ExpiredIdTokenError as exc:
+        print(
+            f"[Auth] Expired token for project {firebase_admin.get_app().project_id}: {exc}"
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Token has expired"
         )
-    except Exception as e:
+    except Exception as exc:
+        print(
+            "[Auth] Authentication failed for project "
+            f"{firebase_admin.get_app().project_id}: {type(exc).__name__}: {exc}"
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication failed"
         )
