@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from firebase_admin import firestore
+from cachetools import TTLCache
 from deps import (
     db,
     pipeline_service,
@@ -17,7 +18,8 @@ from models import BookStatusResponse
 
 router = APIRouter()
 
-pdf_cache: dict[str, bytes] = {}
+# Cache up to 50 PDFs, evict after 30 minutes
+pdf_cache: TTLCache = TTLCache(maxsize=50, ttl=1800)
 
 
 @router.get("/api/books")
@@ -70,9 +72,13 @@ async def list_books(token: dict = Depends(verify_firebase_token)):
                 "title": data.get("title", "Untitled"),
                 "author": data.get("author", "Unknown"),
                 "page_count": data.get("page_count", 0),
-                "created_at": data.get("created_at").isoformat()
-                if data.get("created_at")
-                else None,
+                "created_at": (
+                    data["created_at"].isoformat()
+                    if isinstance(data.get("created_at"), datetime)
+                    else str(data.get("created_at"))
+                    if data.get("created_at")
+                    else None
+                ),
                 "has_cache": reader_ready,
                 "reader_ready": reader_ready,
                 "lifecycle_status": lifecycle_status,

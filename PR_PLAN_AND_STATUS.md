@@ -4,12 +4,12 @@ Last updated: 2026-03-16
 
 ## Current Status
 
-- Active PR: `PR 1: Config/env and frontend reliability hardening`
-- Branch: `pr1-config-env-reliability`
-- PR URL: `https://github.com/nkcbuilds/the-BookLume/pull/1`
-- Review note included: `@codex please review this PR...`
+- Active PR: `PR 6: Structural Cleanup and Performance`
+- Branch: `pr6-structural-cleanup-performance`
+- PR URL: `https://github.com/nkcbuilds/the-BookLume/pull/6`
+- Review note included: `@coderabbit please look at the new commits`
 - PR state: open
-- Current follow-up: addressing code review issues on PR 1
+- Current follow-up: final review + merge readiness checks for PR 6
 
 ## What We Completed In PR 1
 
