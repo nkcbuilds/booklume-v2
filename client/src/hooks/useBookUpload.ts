@@ -3,9 +3,7 @@
  */
 
 import { useState, useCallback } from 'react';
-import { getAuthToken } from '../lib/firebase';
-
-const FASTAPI_URL = import.meta.env.VITE_FASTAPI_URL || 'http://localhost:8000';
+import { apiPostForm, ApiError } from '../lib/api';
 
 export interface UploadResult {
     book_id: string;
@@ -19,7 +17,7 @@ export interface UploadResult {
 export interface UseBookUploadReturn {
     isUploading: boolean;
     error: string | null;
-    uploadBook: (file: File) => Promise<UploadResult | null>;
+    uploadBook: (file: File, title?: string) => Promise<UploadResult | null>;
 }
 
 export function useBookUpload(): UseBookUploadReturn {
@@ -36,34 +34,21 @@ export function useBookUpload(): UseBookUploadReturn {
         setError(null);
 
         try {
-            const token = await getAuthToken();
-            if (!token) {
-                throw new Error('Start a guest session or sign in to upload books.');
-            }
-
             const formData = new FormData();
             formData.append('file', file);
             if (title) {
                 formData.append('title', title);
             }
 
-            const response = await fetch(`${FASTAPI_URL}/api/books/upload`, {
-                method: 'POST',
-                headers: {
-                    'Authorization': `Bearer ${token}`,
-                },
-                body: formData,
-            });
-
-            if (!response.ok) {
-                const errorData = await response.json().catch(() => ({}));
-                throw new Error(errorData.detail || `Upload failed: ${response.statusText}`);
-            }
-
-            const data: UploadResult = await response.json();
+            const data = await apiPostForm<UploadResult>('/api/books/upload', formData);
             return data;
-        } catch (err: any) {
-            setError(err.message);
+        } catch (err: unknown) {
+            const message = err instanceof ApiError
+                ? (err.detail || err.message)
+                : err instanceof Error
+                    ? err.message
+                    : 'Upload failed';
+            setError(message);
             return null;
         } finally {
             setIsUploading(false);

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getIdToken } from '../lib/firebase';
-
-const FASTAPI_URL = import.meta.env.VITE_FASTAPI_URL || 'http://localhost:8000';
+import { apiGet, apiPost, ApiError } from '../lib/api';
+import { API_BASE_URL } from '../lib/config';
 
 export interface AudioPart {
     part_id: string;
@@ -54,7 +53,7 @@ function normalizeUrl(url?: string | null): string | null {
     if (url.startsWith('http://') || url.startsWith('https://')) {
         return url;
     }
-    return `${FASTAPI_URL}${url}`;
+    return `${API_BASE_URL}${url}`;
 }
 
 export function useAudiobook(): UseAudiobookReturn {
@@ -77,6 +76,34 @@ export function useAudiobook(): UseAudiobookReturn {
         const index = all.findIndex((part) => part.part_id === currentPart.part_id);
         return index >= 0 ? index + 1 : 0;
     }, [manifest, currentPart]);
+
+    const loadManifest = useCallback(async (bookId: string): Promise<AudioSegment[]> => {
+        setIsLoading(true);
+        try {
+            const data = await apiGet<{ segments: AudioSegment[] }>(
+                `/api/books/${bookId}/audio/manifest`,
+            );
+            const segments = data.segments || [];
+            setManifest(segments);
+            return segments;
+        } catch (err) {
+            if (err instanceof ApiError && err.status === 401) {
+                // Not authenticated yet — return empty.
+                return [];
+            }
+            throw err;
+        } finally {
+            setIsLoading(false);
+        }
+    }, []);
+
+    const requestMoreAudio = useCallback(async (bookId: string) => {
+        try {
+            await apiPost(`/api/books/${bookId}/audio/generate`);
+        } catch {
+            // Best-effort; don't block playback on generation failures.
+        }
+    }, []);
 
     const playNext = useCallback(async () => {
         const next = queueRef.current.shift() || null;
@@ -125,36 +152,6 @@ export function useAudiobook(): UseAudiobookReturn {
             setIsPaused(false);
         });
     }, [currentPart, loadManifest, playbackSpeed]);
-
-    const loadManifest = useCallback(async (bookId: string): Promise<AudioSegment[]> => {
-        setIsLoading(true);
-        try {
-            const token = await getIdToken();
-            if (!token) throw new Error('Not authenticated');
-
-            const response = await fetch(`${FASTAPI_URL}/api/books/${bookId}/audio/manifest`, {
-                headers: { Authorization: `Bearer ${token}` },
-            });
-            if (!response.ok) {
-                throw new Error('Failed to load audio manifest');
-            }
-            const data = await response.json();
-            const segments = data.segments || [];
-            setManifest(segments);
-            return segments;
-        } finally {
-            setIsLoading(false);
-        }
-    }, []);
-
-    const requestMoreAudio = useCallback(async (bookId: string) => {
-        const token = await getIdToken();
-        if (!token) return;
-        await fetch(`${FASTAPI_URL}/api/books/${bookId}/audio/generate`, {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${token}` },
-        });
-    }, []);
 
     const startPlayback = useCallback(async (bookId: string, fromPage = 1) => {
         const segments = await loadManifest(bookId);

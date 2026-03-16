@@ -3,9 +3,7 @@
  */
 
 import { useState, useCallback } from 'react';
-import { getAuthToken } from '../lib/firebase';
-
-const FASTAPI_URL = (import.meta as unknown as { env: Record<string, string> }).env.VITE_FASTAPI_URL || 'http://localhost:8000';
+import { apiPost, ApiError } from '../lib/api';
 
 export interface DefinitionResult {
     word: string;
@@ -44,6 +42,11 @@ export interface UseDefinitionReturn {
     clearResult: () => void;
 }
 
+interface ExplainResponse {
+    definition: string;
+    story_context: string;
+}
+
 export function useDefinition(): UseDefinitionReturn {
     const [isDefinitionLoading, setIsDefinitionLoading] = useState(false);
     const [definitionError, setDefinitionError] = useState<string | null>(null);
@@ -57,31 +60,15 @@ export function useDefinition(): UseDefinitionReturn {
         selectionText: string,
         nearbyText: string,
         readerPosition?: ReaderPositionPayload
-    ) => {
-        const token = await getAuthToken();
-        if (!token) {
-            throw new Error('Start a guest session or sign in to continue.');
-        }
-
-        const response = await fetch(`${FASTAPI_URL}/api/books/${bookId}/selection/explain`, {
-            method: 'POST',
-            headers: {
-                Authorization: `Bearer ${token}`,
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
+    ): Promise<ExplainResponse> => {
+        return apiPost<ExplainResponse>(
+            `/api/books/${bookId}/selection/explain`,
+            {
                 selection_text: selectionText,
                 nearby_text: nearbyText,
                 reader_position: readerPosition || undefined,
-            }),
-        });
-
-        if (!response.ok) {
-            const errorData = await response.json().catch(() => ({}));
-            throw new Error(errorData.detail || 'Failed to explain selection');
-        }
-
-        return response.json();
+            },
+        );
     }, []);
 
     const getDefinition = useCallback(async (

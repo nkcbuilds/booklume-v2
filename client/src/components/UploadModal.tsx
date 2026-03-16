@@ -69,18 +69,28 @@ export default function UploadModal({ onClose, onComplete }: UploadModalProps) {
       const result = await uploadBook(selectedFile, bookName);
 
       clearInterval(progressInterval);
-      setProgress(100);
-      setProcessingStep(3);
 
-      // Wait a moment to show 100% before completing
-      setTimeout(() => {
-        if (result) {
+      if (result) {
+        // Upload succeeded — show completion and hand off.
+        setProgress(100);
+        setProcessingStep(3);
+        setTimeout(() => {
           onComplete(result);
-        }
-      }, 500);
+        }, 500);
+      } else {
+        // uploadBook returned null (validation / auth error).
+        // The hook already set its own `error` state, so just
+        // reset the processing UI so the user can see the error
+        // and try again.
+        setIsProcessing(false);
+        setProgress(0);
+        setProcessingStep(0);
+      }
     } catch (err) {
       clearInterval(progressInterval);
       setIsProcessing(false);
+      setProgress(0);
+      setProcessingStep(0);
     }
   };
 

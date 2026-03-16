@@ -2,12 +2,13 @@
  * useBookStream - Polls canonical book artifacts from the backend.
  *
  * The name is preserved for compatibility with the existing reader component.
+ *
+ * Fix: token is now refreshed on every poll cycle via `apiGet` instead of
+ * being captured once at stream start (stale-token bug).
  */
 
 import { useState, useCallback, useRef } from 'react';
-import { getAuthToken } from '../lib/firebase';
-
-const FASTAPI_URL = (import.meta as unknown as { env: Record<string, string> }).env.VITE_FASTAPI_URL || 'http://localhost:8000';
+import { apiGet, ApiError } from '../lib/api';
 
 export interface InlineImage {
     imageUrl: string;
@@ -166,35 +167,15 @@ export function useBookStream(): UseBookStreamReturn {
         setTotalPdfPages(0);
         setStatus(null);
 
-        const token = await getAuthToken();
-        if (!token) {
-            setError(null);
-            setIsStreaming(false);
-            return;
-        }
-
         const fetchArtifacts = async () => {
             if (stoppedRef.current) return;
 
             try {
-                const [statusResponse, pagesResponse] = await Promise.all([
-                    fetch(`${FASTAPI_URL}/api/books/${bookId}/status`, {
-                        headers: { Authorization: `Bearer ${token}` },
-                    }),
-                    fetch(`${FASTAPI_URL}/api/books/${bookId}/pages`, {
-                        headers: { Authorization: `Bearer ${token}` },
-                    }),
+                // Fresh token is obtained per call by apiGet — no stale-token risk.
+                const [statusData, pageData] = await Promise.all([
+                    apiGet<any>(`/api/books/${bookId}/status`),
+                    apiGet<{ pages: any[] }>(`/api/books/${bookId}/pages`),
                 ]);
-
-                if (!statusResponse.ok) {
-                    throw new Error('Failed to load book status');
-                }
-                if (!pagesResponse.ok) {
-                    throw new Error('Failed to load book pages');
-                }
-
-                const statusData = await statusResponse.json();
-                const pageData = await pagesResponse.json();
 
                 const normalizedPages = normalizePages(pageData.pages || []);
                 setPages(normalizedPages);
@@ -213,8 +194,9 @@ export function useBookStream(): UseBookStreamReturn {
                 };
                 setStatus(nextStatus);
 
-                const phaseProgress = Object.values(nextStatus.phases || {}).reduce((best, phase) => {
-                    const progressValue = typeof phase.progress === 'number' ? phase.progress : 0;
+                const phaseProgress = Object.values(nextStatus.phases || {}).reduce<number>((best, phase) => {
+                    const p = phase as PipelinePhaseState;
+                    const progressValue = typeof p.progress === 'number' ? p.progress : 0;
                     return Math.max(best, progressValue);
                 }, 0);
                 const visibleProgress = nextStatus.page_count > 0
@@ -232,6 +214,12 @@ export function useBookStream(): UseBookStreamReturn {
                     pollTimeoutRef.current = window.setTimeout(fetchArtifacts, 2000);
                 }
             } catch (err: unknown) {
+                // No token yet — not an error, just not ready.
+                if (err instanceof ApiError && err.status === 401) {
+                    setError(null);
+                    setIsStreaming(false);
+                    return;
+                }
                 const message = err instanceof Error ? err.message : 'Failed to load book';
                 setError(message);
                 setIsStreaming(false);

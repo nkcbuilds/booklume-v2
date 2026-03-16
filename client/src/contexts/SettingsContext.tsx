@@ -34,17 +34,22 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
 
   // Load settings from localStorage on mount
   useEffect(() => {
-    const savedSettings = localStorage.getItem('booklume-settings');
-    if (savedSettings) {
-      const settings = JSON.parse(savedSettings);
-      setDarkMode(settings.darkMode ?? false);
-      setSoundEffects(settings.soundEffects ?? true);
-      setFontSize(settings.fontSize ?? 'medium');
-      setPageAnimation(settings.pageAnimation ?? true);
-      setAutoSave(settings.autoSave ?? true);
-      setReadingGoal(settings.readingGoal ?? '30');
-      setNotifications(settings.notifications ?? true);
-      setAiSuggestions(settings.aiSuggestions ?? true);
+    try {
+      const savedSettings = localStorage.getItem('booklume-settings');
+      if (savedSettings) {
+        const settings = JSON.parse(savedSettings);
+        setDarkMode(settings.darkMode ?? false);
+        setSoundEffects(settings.soundEffects ?? true);
+        setFontSize(settings.fontSize ?? 'medium');
+        setPageAnimation(settings.pageAnimation ?? true);
+        setAutoSave(settings.autoSave ?? true);
+        setReadingGoal(settings.readingGoal ?? '30');
+        setNotifications(settings.notifications ?? true);
+        setAiSuggestions(settings.aiSuggestions ?? true);
+      }
+    } catch {
+      // Corrupted or invalid JSON in localStorage — use defaults.
+      console.warn('[SettingsContext] Failed to parse saved settings, using defaults.');
     }
   }, []);
 

@@ -3,9 +3,7 @@
  */
 
 import { useState, useEffect, useCallback } from 'react';
-import { getAuthToken } from '../lib/firebase';
-
-const FASTAPI_URL = (import.meta as unknown as { env: Record<string, string> }).env.VITE_FASTAPI_URL || 'http://localhost:8000';
+import { apiGet, apiDelete, ApiError } from '../lib/api';
 
 export interface Book {
     id: string;
@@ -50,59 +48,38 @@ export function useBooks(): UseBooksReturn {
         setError(null);
 
         try {
-            const token = await getAuthToken();
-            if (!token) {
-                setBooks([]);
-                setIsLoading(false);
-                return;
-            }
-
-            const response = await fetch(`${FASTAPI_URL}/api/books`, {
-                method: 'GET',
-                headers: {
-                    'Authorization': `Bearer ${token}`,
-                },
+            const data = await apiGet<{ books: Book[] }>('/api/books', {
+                requireAuth: true,
             });
-
-            if (!response.ok) {
-                throw new Error(`Failed to fetch books: ${response.statusText}`);
-            }
-
-            const data = await response.json();
             setBooks(data.books || []);
         } catch (err: unknown) {
-            const errorMessage = err instanceof Error ? err.message : 'Failed to load books';
-            setError(errorMessage);
-            console.error('[useBooks] Error:', errorMessage);
+            // No token yet (bootstrapping) — show empty library, not an error.
+            if (err instanceof ApiError && err.status === 401) {
+                setBooks([]);
+            } else {
+                const errorMessage = err instanceof Error ? err.message : 'Failed to load books';
+                setError(errorMessage);
+                console.error('[useBooks] Error:', errorMessage);
+            }
         } finally {
             setIsLoading(false);
         }
     }, []);
 
     const deleteBook = useCallback(async (bookId: string) => {
+        // Optimistically remove the book from UI.
+        const previousBooks = books;
+        setBooks(prev => prev.filter(b => b.id !== bookId));
+
         try {
-            const token = await getAuthToken();
-            if (!token) return;
-
-            const response = await fetch(`${FASTAPI_URL}/api/books/${bookId}`, {
-                method: 'DELETE',
-                headers: {
-                    'Authorization': `Bearer ${token}`,
-                },
-            });
-
-            if (!response.ok) {
-                throw new Error('Failed to delete book');
-            }
-
-            // Optimistically update UI
-            setBooks(prev => prev.filter(b => b.id !== bookId));
+            await apiDelete(`/api/books/${bookId}`);
         } catch (err) {
-            console.error('Error deleting book:', err);
-            // Re-fetch to ensure sync
-            fetchBooks();
+            // Rollback the optimistic removal so the user sees the book again.
+            setBooks(previousBooks);
+            // Re-throw so callers (LibraryView) can surface the error to the user.
+            throw err;
         }
-    }, [fetchBooks]);
+    }, [books]);
 
     useEffect(() => {
         fetchBooks();
