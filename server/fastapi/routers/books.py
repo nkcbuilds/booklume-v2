@@ -30,7 +30,7 @@ async def list_books(token: dict = Depends(verify_firebase_token)):
     user_id = token.get("uid")
 
     try:
-        print(f"[DEBUG] Fetching books for user {user_id} with server-side sort")
+        print("[DEBUG] Fetching books for user with server-side sort")
         books_ref = (
             db.collection("books")
             .where("user_id", "==", user_id)
@@ -47,7 +47,22 @@ async def list_books(token: dict = Depends(verify_firebase_token)):
             val = d.to_dict().get("created_at")
             if not val:
                 return datetime.min.replace(tzinfo=timezone.utc)
-            if val.tzinfo is None:
+
+            if isinstance(val, str):
+                try:
+                    val = datetime.fromisoformat(val.replace("Z", "+00:00"))
+                except ValueError:
+                    return datetime.min.replace(tzinfo=timezone.utc)
+            elif isinstance(val, (int, float)):
+                try:
+                    timestamp = val / 1000 if val > 1e11 else val
+                    val = datetime.fromtimestamp(timestamp, tz=timezone.utc)
+                except (ValueError, OSError, OverflowError):
+                    return datetime.min.replace(tzinfo=timezone.utc)
+            elif not isinstance(val, datetime):
+                return datetime.min.replace(tzinfo=timezone.utc)
+
+            if getattr(val, "tzinfo", None) is None:
                 return val.replace(tzinfo=timezone.utc)
             return val
 
@@ -185,7 +200,9 @@ async def get_book_status(
         else refreshed.get("active_jobs", [])
     )
     if pipeline_service:
-        book_ref.set({"active_jobs": active_jobs}, merge=True)
+        current_jobs = refreshed.get("active_jobs", [])
+        if active_jobs != current_jobs:
+            book_ref.set({"active_jobs": active_jobs}, merge=True)
 
     lifecycle_status = normalize_lifecycle_status(
         refreshed.get("lifecycle_status"),
@@ -356,7 +373,6 @@ async def stream_book(book_id: str, token: dict = Depends(verify_firebase_token)
             print(f"[DEBUG] PDF content size: {len(pdf_content)} bytes")
 
             chunk_count = 0
-            current_page_content = {}
 
             async for output in book_service.process_book_stream(
                 pdf_content, book_title
@@ -369,9 +385,6 @@ async def stream_book(book_id: str, token: dict = Depends(verify_firebase_token)
 
                 if output_type == "text":
                     content = output.get("content", "")
-                    if page not in current_page_content:
-                        current_page_content[page] = {"text": "", "images": []}
-                    current_page_content[page]["text"] = content
                     page_ref = book_ref.collection("pages").document(str(page))
                     page_ref.set(
                         {
@@ -394,11 +407,6 @@ async def stream_book(book_id: str, token: dict = Depends(verify_firebase_token)
                         image_data_uri = f"data:image/png;base64,{image_b64}"
                         storage_url = upload_image_to_storage(image_b64, book_id, page)
                         image_url = storage_url if storage_url else image_data_uri
-
-                        if page in current_page_content:
-                            current_page_content[page]["images"].append(
-                                {"url": image_url, "prompt": scene}
-                            )
 
                         if storage_url:
                             page_ref = book_ref.collection("pages").document(str(page))
