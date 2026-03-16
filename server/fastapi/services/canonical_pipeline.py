@@ -1567,7 +1567,7 @@ class CanonicalBookPipeline:
             if image_base64:
                 content = base64.b64decode(image_base64)
                 storage_service.save_file(
-                    book_id, relative_path, content, content_type="image/jpeg"
+                    book_id, relative_path, content, content_type="image/png"
                 )
                 asset["status"] = "generated"
                 asset["image_url"] = self.get_runtime_url(book_id, relative_path)
