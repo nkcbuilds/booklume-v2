@@ -82,8 +82,10 @@ reader_ai_service = ReaderAIService(db) if db else None
 # Maximum upload file size (bytes).  Default: 50 MB.
 MAX_UPLOAD_BYTES: int = int(os.getenv("MAX_UPLOAD_BYTES", str(50 * 1024 * 1024)))
 
-# PDF magic bytes (first 4–5 bytes of any valid PDF).
+# PDF magic bytes (first 4-5 bytes of any valid PDF).
 _PDF_MAGIC = b"%PDF"
+
+
 def upload_image_to_storage(
     image_base64: str, book_id: str, page_num: int
 ) -> Optional[str]:
@@ -281,8 +283,11 @@ async def serve_runtime_media(
     ensure_book_owner(book_id, token.get("uid"))
 
     # Resolve to an absolute path and verify it stays inside the runtime dir.
-    requested = (_runtime_dir / "books" / book_id / file_path).resolve()
-    if not str(requested).startswith(str(_runtime_dir.resolve())):
+    base = _runtime_dir.resolve()
+    requested = (base / "books" / book_id / file_path).resolve()
+    try:
+        requested.relative_to(base)
+    except ValueError:
         raise HTTPException(status_code=400, detail="Invalid path")
 
     if not requested.is_file():
@@ -595,11 +600,11 @@ async def create_uploaded_book_record(
 
     try:
         doc = fitz.open(stream=content, filetype="pdf")
-    except Exception:
+    except Exception as err:
         raise HTTPException(
             status_code=400,
             detail="File could not be parsed as a valid PDF",
-        )
+        ) from err
     metadata = doc.metadata or {}
     page_count = len(doc)
     doc.close()
