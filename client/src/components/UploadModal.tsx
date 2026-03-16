@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Upload, X, FileText, CheckCircle } from 'lucide-react';
 import { useBookUpload, UploadResult } from '../hooks/useBookUpload';
@@ -16,7 +16,18 @@ export default function UploadModal({ onClose, onComplete }: UploadModalProps) {
   const [processingStep, setProcessingStep] = useState(0);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const completionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { uploadBook, isUploading, error } = useBookUpload();
+
+  // Clear the completion timer on unmount to prevent state updates after unmount.
+  useEffect(() => {
+    return () => {
+      if (completionTimerRef.current !== null) {
+        clearTimeout(completionTimerRef.current);
+        completionTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -69,18 +80,29 @@ export default function UploadModal({ onClose, onComplete }: UploadModalProps) {
       const result = await uploadBook(selectedFile, bookName);
 
       clearInterval(progressInterval);
-      setProgress(100);
-      setProcessingStep(3);
 
-      // Wait a moment to show 100% before completing
-      setTimeout(() => {
-        if (result) {
+      if (result) {
+        // Upload succeeded — show completion and hand off.
+        setProgress(100);
+        setProcessingStep(3);
+        completionTimerRef.current = setTimeout(() => {
+          completionTimerRef.current = null;
           onComplete(result);
-        }
-      }, 500);
+        }, 500);
+      } else {
+        // uploadBook returned null (validation / auth error).
+        // The hook already set its own `error` state, so just
+        // reset the processing UI so the user can see the error
+        // and try again.
+        setIsProcessing(false);
+        setProgress(0);
+        setProcessingStep(0);
+      }
     } catch (err) {
       clearInterval(progressInterval);
       setIsProcessing(false);
+      setProgress(0);
+      setProcessingStep(0);
     }
   };
 

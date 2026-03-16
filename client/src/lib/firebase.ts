@@ -1,5 +1,5 @@
 /**
- * Firebase Configuration for Storytopia
+ * Firebase Configuration for BookLume
  * 
  * SETUP INSTRUCTIONS:
  * 1. Go to https://console.firebase.google.com/

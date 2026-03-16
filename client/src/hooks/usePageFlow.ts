@@ -20,10 +20,15 @@ const IMAGE_COST_PERCENTAGE = 0.55; // Image takes ~55% of page height
 export interface RenderedPage {
     pageNumber: number;  // Visual page number (1, 2, 3, ...)
     content: string;     // Text content for this visual page
+    contentBeforeImage?: string;
+    contentAfterImage?: string;
     inlineImage?: {
         imageUrl: string;
         imagePrompt: string;
         isLoading: boolean;
+        layout?: 'inline' | 'hero';
+        insertAfterParagraph?: number;
+        placementMode?: string;
     };
     pdfPageRef?: number; // Reference to original PDF page (of the start of content)
 }
@@ -57,48 +62,94 @@ function flowContentIntoPages(
     const segments: ContentSegment[] = [];
 
     for (const page of pages) {
-        // Image comes first in the visual hierarchy of the source page
+        const paragraphs = page.paragraphs && page.paragraphs.length > 0
+            ? page.paragraphs
+            : (page.textContent ? [page.textContent] : []);
+
         if (page.hasInlineImage && page.inlineImage) {
-            segments.push({
-                type: 'image',
-                data: page.inlineImage,
-                pdfPageRef: page.pageNumber
+            const insertAfter = Math.max(
+                -1,
+                Math.min(
+                    page.inlineImage.insertAfterParagraph ?? 0,
+                    Math.max(paragraphs.length - 1, 0),
+                ),
+            );
+
+            if (paragraphs.length === 0 || page.inlineImage.layout === 'hero') {
+                segments.push({
+                    type: 'image',
+                    data: page.inlineImage,
+                    pdfPageRef: page.pageNumber
+                });
+            }
+
+            paragraphs.forEach((paragraph, index) => {
+                segments.push({
+                    type: 'text',
+                    content: paragraph,
+                    pdfPageRef: page.pageNumber
+                });
+                if (page.inlineImage && page.inlineImage.layout !== 'hero' && index === insertAfter) {
+                    segments.push({
+                        type: 'image',
+                        data: page.inlineImage,
+                        pdfPageRef: page.pageNumber
+                    });
+                }
             });
+            continue;
         }
 
-        if (page.textContent) {
+        paragraphs.forEach((paragraph) => {
             segments.push({
                 type: 'text',
-                // Add some breathing room between source pages if merging
-                content: page.textContent,
+                content: paragraph,
                 pdfPageRef: page.pageNumber
             });
-        }
+        });
     }
 
     const renderedPages: RenderedPage[] = [];
     let currentPageNumber = 1;
 
     // Current page state
-    let currentContent = '';
+    let currentContentBeforeImage = '';
+    let currentContentAfterImage = '';
     let currentImage: InlineImage | undefined = undefined;
     let currentPdfRef: number | undefined = undefined;
     let remainingChars = charsPerPage;
 
+    const appendText = (text: string) => {
+        if (!text.trim()) {
+            return;
+        }
+        if (currentImage) {
+            currentContentAfterImage += currentContentAfterImage ? `\n\n${text}` : text;
+            return;
+        }
+        currentContentBeforeImage += currentContentBeforeImage ? `\n\n${text}` : text;
+    };
+
     // Helper to finalize the current page and prepare a new one
     const finalizePage = () => {
         // Only push if there's content or an image
-        if (currentContent.trim().length > 0 || currentImage) {
+        const contentBeforeImage = currentContentBeforeImage.trim();
+        const contentAfterImage = currentContentAfterImage.trim();
+        const fullContent = [contentBeforeImage, contentAfterImage].filter(Boolean).join('\n\n').trim();
+        if (fullContent.length > 0 || currentImage) {
             renderedPages.push({
                 pageNumber: currentPageNumber++,
-                content: currentContent.trim(), // Trim to avoid leading newlines on new page
+                content: fullContent,
+                contentBeforeImage: contentBeforeImage || undefined,
+                contentAfterImage: contentAfterImage || undefined,
                 inlineImage: currentImage,
                 pdfPageRef: currentPdfRef
             });
         }
 
         // Reset state
-        currentContent = '';
+        currentContentBeforeImage = '';
+        currentContentAfterImage = '';
         currentImage = undefined;
         // Keep the ref if we are continuing a text block, but usually we want the ref 
         // of the *next* segment to prompt the new page ref. 
@@ -115,11 +166,13 @@ function flowContentIntoPages(
         }
 
         if (segment.type === 'image') {
-            const imageCost = Math.floor(charsPerPage * IMAGE_COST_PERCENTAGE);
+            const isHero = segment.data.layout === 'hero';
+            const imageCost = Math.floor(charsPerPage * (isHero ? 0.82 : IMAGE_COST_PERCENTAGE));
 
             // If page already has an image, OR not enough space for image
             // Note: We allow image if it's the VERY first thing on page even if cost > remaining (edge case)
-            if (currentImage !== undefined || (remainingChars < imageCost && currentContent.length > 0)) {
+            const hasTextOnPage = currentContentBeforeImage.length > 0 || currentContentAfterImage.length > 0;
+            if (currentImage !== undefined || (remainingChars < imageCost && hasTextOnPage) || (isHero && hasTextOnPage)) {
                 finalizePage();
                 currentPdfRef = segment.pdfPageRef;
             }
@@ -130,7 +183,7 @@ function flowContentIntoPages(
 
             // If image takes up too much space (more than usually allowed), 
             // we might want to just finalize here if there's barely any room for text
-            if (remainingChars < charsPerPage * 0.1) {
+            if (isHero || remainingChars < charsPerPage * 0.1) {
                 finalizePage();
             }
         }
@@ -138,11 +191,8 @@ function flowContentIntoPages(
             let textToProcess = segment.content;
 
             // If we just finished a page and starting new text segment, ensure we track its source ref
-            if (currentContent.length === 0 && currentImage === undefined) {
+            if (currentContentBeforeImage.length === 0 && currentContentAfterImage.length === 0 && currentImage === undefined) {
                 currentPdfRef = segment.pdfPageRef;
-            } else if (currentContent.length > 0) {
-                // If merging with previous text, add a paragraph break
-                textToProcess = '\n\n' + textToProcess;
             }
 
             while (textToProcess.length > 0) {
@@ -157,7 +207,7 @@ function flowContentIntoPages(
                 // Determine how much fits
                 if (textToProcess.length <= remainingChars) {
                     // Fits completely
-                    currentContent += textToProcess;
+                    appendText(textToProcess);
                     remainingChars -= textToProcess.length;
                     textToProcess = ''; // Done with this segment
                 } else {
@@ -197,7 +247,7 @@ function flowContentIntoPages(
 
                     // Append the chunk
                     const chunk = textToProcess.slice(0, splitIndex);
-                    currentContent += chunk;
+                    appendText(chunk);
 
                     // Process remainder in next iteration (which will trigger finalizePage)
                     textToProcess = textToProcess.slice(splitIndex);
@@ -208,10 +258,12 @@ function flowContentIntoPages(
     }
 
     // Finalize any remaining content
-    if (currentContent.trim().length > 0 || currentImage) {
+    if (currentContentBeforeImage.trim().length > 0 || currentContentAfterImage.trim().length > 0 || currentImage) {
         renderedPages.push({
             pageNumber: currentPageNumber++,
-            content: currentContent.trim(),
+            content: [currentContentBeforeImage.trim(), currentContentAfterImage.trim()].filter(Boolean).join('\n\n').trim(),
+            contentBeforeImage: currentContentBeforeImage.trim() || undefined,
+            contentAfterImage: currentContentAfterImage.trim() || undefined,
             inlineImage: currentImage,
             pdfPageRef: currentPdfRef
         });

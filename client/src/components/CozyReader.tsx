@@ -64,7 +64,7 @@ Emma's breath caught. "You knew my grandmother?"
 export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle }: CozyReaderProps) {
   const { isAnonymous } = useAuth();
   // Backend hooks
-  const { pages: streamedPages, isStreaming, error: streamError, startStream } = useBookStream();
+  const { pages: streamedPages, isStreaming, error: streamError, startStream, status: pipelineStatus } = useBookStream();
   const { messages: debateMessages, isLoading: isDebateLoading, streamingText, sendMessage, clearMessages, activeBadge } = useDebate();
   const {
     isDefinitionLoading,
@@ -99,7 +99,18 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
 
   // Determine if we're in "real book" mode or demo mode
   const isRealBookMode = Boolean(bookId);
-  const isLoadingBook = isRealBookMode && streamedPages.length === 0 && isStreaming;
+  const isLoadingBook = isRealBookMode && streamedPages.length === 0 && !(pipelineStatus?.reader_ready) && isStreaming;
+  const chatReady = !bookId
+    || pipelineStatus?.capabilities?.chat === 'ready'
+    || Boolean(pipelineStatus?.feature_state?.chat_ready)
+    || Boolean(pipelineStatus?.feature_state?.analysis_ready)
+    || Boolean(pipelineStatus?.reader_ready);
+  const audioCapability = pipelineStatus?.capabilities?.audio || null;
+  const audioReady = audioCapability === 'ready'
+    || audioCapability === 'partial'
+    || audioCapability === 'starter_ready'
+    || Boolean(pipelineStatus?.feature_state?.audio_starter_ready)
+    || audioManifest.length > 0;
 
   // Build pages data with translations applied if available
   const pagesWithTranslations = useMemo(() => {
@@ -117,6 +128,9 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
           imageUrl: p.imageUrl,
           imagePrompt: p.imagePrompt,
           imageStatus: p.imageStatus,
+          imageLayout: p.imageLayout,
+          imageInsertAfterParagraph: p.imageInsertAfterParagraph,
+          imagePlacementMode: p.imagePlacementMode,
           chapterId: p.chapterId,
           sceneIds: p.sceneIds,
           paragraphs: p.paragraphs,
@@ -132,7 +146,7 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
       textContent: p.textContent,
       imageUrl: p.imageUrl,
       hasInlineImage: Boolean(p.imageUrl),
-      inlineImage: p.imageUrl ? { imageUrl: p.imageUrl, imagePrompt: '', isLoading: false } : undefined
+      inlineImage: p.imageUrl ? { imageUrl: p.imageUrl, imagePrompt: '', isLoading: false, layout: 'inline', insertAfterParagraph: 0, placementMode: 'between_paragraphs' } : undefined
     }));
   }, [isRealBookMode, streamedPages, currentLanguage, translatedPages]);
 
@@ -282,7 +296,7 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
 
   // Handle sending debate message - uses real backend
   const handleSendMessage = () => {
-    if (!inputMessage.trim() || isDebateLoading) return;
+    if (!inputMessage.trim() || isDebateLoading || !chatReady) return;
 
     if (bookId) {
       sendMessage(bookId, inputMessage, currentReaderPosition);
@@ -437,12 +451,15 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
     if (!bookId) {
       return;
     }
+    if (!audioReady) {
+      return;
+    }
     if (!isPlaying && !isPaused) {
       await startPlayback(bookId, currentReaderPosition.page);
       return;
     }
     togglePlayback();
-  }, [bookId, currentReaderPosition.page, isPaused, isPlaying, startPlayback, togglePlayback]);
+  }, [audioReady, bookId, currentReaderPosition.page, isPaused, isPlaying, startPlayback, togglePlayback]);
 
   // Get current spread data
   const currentSpreadData = spreads[currentSpread] || { spreadIndex: 0, leftPage: null, rightPage: null };
@@ -460,6 +477,114 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
 
   // For TTS, combine both pages
   const currentSpreadContent = [leftPage?.content, rightPage?.content].filter(Boolean).join('\n\n');
+
+  const renderReaderMarkdown = (content: string) => (
+    <ReactMarkdown
+      remarkPlugins={[remarkGfm]}
+      components={{
+        p: ({ node, ...props }) => (
+          <p
+            className={`mb-5 leading-relaxed ${brightness === 'day' ? 'text-[#3F3F46]' : 'text-[#D6D3D1]'}`}
+            {...props}
+          />
+        ),
+        h1: ({ node, ...props }) => (
+          <h1
+            className={`text-2xl font-bold mb-4 mt-6 ${brightness === 'day' ? 'text-[#18181B]' : 'text-[#E7E5E4]'}`}
+            {...props}
+          />
+        ),
+        h2: ({ node, ...props }) => (
+          <h2
+            className={`text-xl font-bold mb-3 mt-5 ${brightness === 'day' ? 'text-[#18181B]' : 'text-[#E7E5E4]'}`}
+            {...props}
+          />
+        ),
+        h3: ({ node, ...props }) => (
+          <h3
+            className={`text-lg font-bold mb-2 mt-4 ${brightness === 'day' ? 'text-[#3F3F46]' : 'text-[#D6D3D1]'}`}
+            {...props}
+          />
+        ),
+        strong: ({ node, ...props }) => <strong className="font-bold" {...props} />,
+        em: ({ node, ...props }) => <em className="italic" {...props} />,
+        blockquote: ({ node, ...props }) => (
+          <blockquote
+            className={`border-l-4 pl-4 my-4 italic ${brightness === 'day' ? 'border-[#C8C4BB] text-[#52525B]' : 'border-[#52443A] text-[#A8A29E]'}`}
+            {...props}
+          />
+        ),
+        ul: ({ node, ...props }) => <ul className="list-disc pl-6 mb-4 space-y-2" {...props} />,
+        ol: ({ node, ...props }) => <ol className="list-decimal pl-6 mb-4 space-y-2" {...props} />,
+        li: ({ node, ...props }) => <li className="pl-1" {...props} />,
+        hr: ({ node, ...props }) => (
+          <hr className={`my-6 border-t-2 ${brightness === 'day' ? 'border-[#E5E1D8]' : 'border-[#52443A]'}`} {...props} />
+        ),
+        a: ({ node, ...props }) => (
+          <a
+            className={`underline ${brightness === 'day' ? 'text-[#6366F1]' : 'text-[#A78BFA]'}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            {...props}
+          />
+        ),
+        code: ({ node, className, children, ...props }) => (
+          <code
+            className={`px-1.5 py-0.5 rounded text-sm font-mono ${brightness === 'day' ? 'bg-[#E5E1D8] text-[#3F3F46]' : 'bg-[#3A342E] text-[#D6D3D1]'}`}
+            {...props}
+          >
+            {children}
+          </code>
+        ),
+        pre: ({ children }) => (
+          <pre className={`p-4 rounded-lg overflow-x-auto my-4 ${brightness === 'day' ? 'bg-[#E5E1D8]' : 'bg-[#3A342E]'}`}>
+            {children}
+          </pre>
+        ),
+      }}
+    >
+      {content}
+    </ReactMarkdown>
+  );
+
+  const renderInlineIllustration = (image: RenderedPage['inlineImage'] | undefined) => {
+    if (!image) {
+      return null;
+    }
+    const isHeroImage = image.layout === 'hero';
+    if (image.isLoading) {
+      return (
+        <div className={`w-full ${isHeroImage ? 'max-w-xl h-72' : 'max-w-md h-48'} rounded-lg flex items-center justify-center border-2 border-dashed ${brightness === 'day' ? 'border-[#D5D1C8] bg-[#FAF8F3]' : 'border-[#3A342E] bg-[#2A2520]'}`}>
+          <div className="flex flex-col items-center gap-2">
+            <Loader2 className={`w-8 h-8 animate-spin ${brightness === 'day' ? 'text-[#71717A]' : 'text-[#A8A29E]'}`} />
+            <p className={`text-xs ${brightness === 'day' ? 'text-[#71717A]' : 'text-[#78716C]'}`}>
+              Generating illustration...
+            </p>
+          </div>
+        </div>
+      );
+    }
+    if (!image.imageUrl) {
+      return null;
+    }
+    return (
+      <div
+        className="relative border-3 border-[#18181B] rounded-lg overflow-hidden shadow-[4px_4px_0px_0px_rgba(0,0,0,0.2)]"
+        style={{ maxWidth: '100%' }}
+      >
+        <img
+          src={image.imageUrl}
+          alt="Illustration"
+          className={`w-full h-auto ${isHeroImage ? 'max-h-[26rem]' : 'max-h-64'} object-cover`}
+          style={{
+            filter: brightness === 'day'
+              ? 'sepia(0.1) contrast(1.02)'
+              : 'sepia(0.2) contrast(0.95) brightness(0.9)',
+          }}
+        />
+      </div>
+    );
+  };
 
 
   return (
@@ -966,113 +1091,15 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
                             lineHeight: '1.7'
                           }}
                         >
-                          {/* Inline Image if present */}
+                          {leftPage?.contentBeforeImage && renderReaderMarkdown(leftPage.contentBeforeImage)}
                           {leftPage?.inlineImage && (
                             <div className="mb-6 flex justify-center">
-                              {leftPage.inlineImage.isLoading ? (
-                                <div className={`w-full max-w-md h-48 rounded-lg flex items-center justify-center border-2 border-dashed ${brightness === 'day' ? 'border-[#D5D1C8] bg-[#FAF8F3]' : 'border-[#3A342E] bg-[#2A2520]'}`}>
-                                  <div className="flex flex-col items-center gap-2">
-                                    <Loader2 className={`w-8 h-8 animate-spin ${brightness === 'day' ? 'text-[#71717A]' : 'text-[#A8A29E]'}`} />
-                                    <p className={`text-xs ${brightness === 'day' ? 'text-[#71717A]' : 'text-[#78716C]'}`}>
-                                      Generating illustration...
-                                    </p>
-                                  </div>
-                                </div>
-                              ) : leftPage.inlineImage.imageUrl ? (
-                                <div
-                                  className="relative border-3 border-[#18181B] rounded-lg overflow-hidden shadow-[4px_4px_0px_0px_rgba(0,0,0,0.2)]"
-                                  style={{ maxWidth: '100%' }}
-                                >
-                                  <img
-                                    src={leftPage.inlineImage.imageUrl}
-                                    alt="Illustration"
-                                    className="w-full h-auto max-h-64 object-cover"
-                                    style={{
-                                      filter: brightness === 'day'
-                                        ? 'sepia(0.1) contrast(1.02)'
-                                        : 'sepia(0.2) contrast(0.95) brightness(0.9)',
-                                    }}
-                                  />
-                                </div>
-                              ) : null}
+                              {renderInlineIllustration(leftPage.inlineImage)}
                             </div>
                           )}
-                          <ReactMarkdown
-                            remarkPlugins={[remarkGfm]}
-                            components={{
-                              p: ({ node, ...props }) => (
-                                <p
-                                  className={`mb-5 leading-relaxed ${brightness === 'day' ? 'text-[#3F3F46]' : 'text-[#D6D3D1]'}`}
-                                  {...props}
-                                />
-                              ),
-                              h1: ({ node, ...props }) => (
-                                <h1
-                                  className={`text-2xl font-bold mb-4 mt-6 ${brightness === 'day' ? 'text-[#18181B]' : 'text-[#E7E5E4]'}`}
-                                  {...props}
-                                />
-                              ),
-                              h2: ({ node, ...props }) => (
-                                <h2
-                                  className={`text-xl font-bold mb-3 mt-5 ${brightness === 'day' ? 'text-[#18181B]' : 'text-[#E7E5E4]'}`}
-                                  {...props}
-                                />
-                              ),
-                              h3: ({ node, ...props }) => (
-                                <h3
-                                  className={`text-lg font-bold mb-2 mt-4 ${brightness === 'day' ? 'text-[#3F3F46]' : 'text-[#D6D3D1]'}`}
-                                  {...props}
-                                />
-                              ),
-                              strong: ({ node, ...props }) => (
-                                <strong className="font-bold" {...props} />
-                              ),
-                              em: ({ node, ...props }) => (
-                                <em className="italic" {...props} />
-                              ),
-                              blockquote: ({ node, ...props }) => (
-                                <blockquote
-                                  className={`border-l-4 pl-4 my-4 italic ${brightness === 'day' ? 'border-[#C8C4BB] text-[#52525B]' : 'border-[#52443A] text-[#A8A29E]'}`}
-                                  {...props}
-                                />
-                              ),
-                              ul: ({ node, ...props }) => (
-                                <ul className="list-disc pl-6 mb-4 space-y-2" {...props} />
-                              ),
-                              ol: ({ node, ...props }) => (
-                                <ol className="list-decimal pl-6 mb-4 space-y-2" {...props} />
-                              ),
-                              li: ({ node, ...props }) => (
-                                <li className="pl-1" {...props} />
-                              ),
-                              hr: ({ node, ...props }) => (
-                                <hr className={`my-6 border-t-2 ${brightness === 'day' ? 'border-[#E5E1D8]' : 'border-[#52443A]'}`} {...props} />
-                              ),
-                              a: ({ node, ...props }) => (
-                                <a
-                                  className={`underline ${brightness === 'day' ? 'text-[#6366F1]' : 'text-[#A78BFA]'}`}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  {...props}
-                                />
-                              ),
-                              code: ({ node, className, children, ...props }) => (
-                                <code
-                                  className={`px-1.5 py-0.5 rounded text-sm font-mono ${brightness === 'day' ? 'bg-[#E5E1D8] text-[#3F3F46]' : 'bg-[#3A342E] text-[#D6D3D1]'}`}
-                                  {...props}
-                                >
-                                  {children}
-                                </code>
-                              ),
-                              pre: ({ children }) => (
-                                <pre className={`p-4 rounded-lg overflow-x-auto my-4 ${brightness === 'day' ? 'bg-[#E5E1D8]' : 'bg-[#3A342E]'}`}>
-                                  {children}
-                                </pre>
-                              ),
-                            }}
-                          >
-                            {leftPage?.content || ''}
-                          </ReactMarkdown>
+                          {leftPage?.contentAfterImage
+                            ? renderReaderMarkdown(leftPage.contentAfterImage)
+                            : (!leftPage?.inlineImage && renderReaderMarkdown(leftPage?.content || ''))}
                         </div>
                       </div>
                     </motion.div>
@@ -1209,113 +1236,15 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
                             lineHeight: '1.7'
                           }}
                         >
-                          {/* Inline Image if present */}
+                          {rightPage?.contentBeforeImage && renderReaderMarkdown(rightPage.contentBeforeImage)}
                           {rightPage?.inlineImage && (
                             <div className="mb-6 flex justify-center">
-                              {rightPage.inlineImage.isLoading ? (
-                                <div className={`w-full max-w-md h-48 rounded-lg flex items-center justify-center border-2 border-dashed ${brightness === 'day' ? 'border-[#D5D1C8] bg-[#FAF8F3]' : 'border-[#3A342E] bg-[#2A2520]'}`}>
-                                  <div className="flex flex-col items-center gap-2">
-                                    <Loader2 className={`w-8 h-8 animate-spin ${brightness === 'day' ? 'text-[#71717A]' : 'text-[#A8A29E]'}`} />
-                                    <p className={`text-xs ${brightness === 'day' ? 'text-[#71717A]' : 'text-[#78716C]'}`}>
-                                      Generating illustration...
-                                    </p>
-                                  </div>
-                                </div>
-                              ) : rightPage.inlineImage.imageUrl ? (
-                                <div
-                                  className="relative border-3 border-[#18181B] rounded-lg overflow-hidden shadow-[4px_4px_0px_0px_rgba(0,0,0,0.2)]"
-                                  style={{ maxWidth: '100%' }}
-                                >
-                                  <img
-                                    src={rightPage.inlineImage.imageUrl}
-                                    alt="Illustration"
-                                    className="w-full h-auto max-h-64 object-cover"
-                                    style={{
-                                      filter: brightness === 'day'
-                                        ? 'sepia(0.1) contrast(1.02)'
-                                        : 'sepia(0.2) contrast(0.95) brightness(0.9)',
-                                    }}
-                                  />
-                                </div>
-                              ) : null}
+                              {renderInlineIllustration(rightPage.inlineImage)}
                             </div>
                           )}
-                          <ReactMarkdown
-                            remarkPlugins={[remarkGfm]}
-                            components={{
-                              p: ({ node, ...props }) => (
-                                <p
-                                  className={`mb-5 leading-relaxed ${brightness === 'day' ? 'text-[#3F3F46]' : 'text-[#D6D3D1]'}`}
-                                  {...props}
-                                />
-                              ),
-                              h1: ({ node, ...props }) => (
-                                <h1
-                                  className={`text-2xl font-bold mb-4 mt-6 ${brightness === 'day' ? 'text-[#18181B]' : 'text-[#E7E5E4]'}`}
-                                  {...props}
-                                />
-                              ),
-                              h2: ({ node, ...props }) => (
-                                <h2
-                                  className={`text-xl font-bold mb-3 mt-5 ${brightness === 'day' ? 'text-[#18181B]' : 'text-[#E7E5E4]'}`}
-                                  {...props}
-                                />
-                              ),
-                              h3: ({ node, ...props }) => (
-                                <h3
-                                  className={`text-lg font-bold mb-2 mt-4 ${brightness === 'day' ? 'text-[#3F3F46]' : 'text-[#D6D3D1]'}`}
-                                  {...props}
-                                />
-                              ),
-                              strong: ({ node, ...props }) => (
-                                <strong className="font-bold" {...props} />
-                              ),
-                              em: ({ node, ...props }) => (
-                                <em className="italic" {...props} />
-                              ),
-                              blockquote: ({ node, ...props }) => (
-                                <blockquote
-                                  className={`border-l-4 pl-4 my-4 italic ${brightness === 'day' ? 'border-[#C8C4BB] text-[#52525B]' : 'border-[#52443A] text-[#A8A29E]'}`}
-                                  {...props}
-                                />
-                              ),
-                              ul: ({ node, ...props }) => (
-                                <ul className="list-disc pl-6 mb-4 space-y-2" {...props} />
-                              ),
-                              ol: ({ node, ...props }) => (
-                                <ol className="list-decimal pl-6 mb-4 space-y-2" {...props} />
-                              ),
-                              li: ({ node, ...props }) => (
-                                <li className="pl-1" {...props} />
-                              ),
-                              hr: ({ node, ...props }) => (
-                                <hr className={`my-6 border-t-2 ${brightness === 'day' ? 'border-[#E5E1D8]' : 'border-[#52443A]'}`} {...props} />
-                              ),
-                              a: ({ node, ...props }) => (
-                                <a
-                                  className={`underline ${brightness === 'day' ? 'text-[#6366F1]' : 'text-[#A78BFA]'}`}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  {...props}
-                                />
-                              ),
-                              code: ({ node, className, children, ...props }) => (
-                                <code
-                                  className={`px-1.5 py-0.5 rounded text-sm font-mono ${brightness === 'day' ? 'bg-[#E5E1D8] text-[#3F3F46]' : 'bg-[#3A342E] text-[#D6D3D1]'}`}
-                                  {...props}
-                                >
-                                  {children}
-                                </code>
-                              ),
-                              pre: ({ children }) => (
-                                <pre className={`p-4 rounded-lg overflow-x-auto my-4 ${brightness === 'day' ? 'bg-[#E5E1D8]' : 'bg-[#3A342E]'}`}>
-                                  {children}
-                                </pre>
-                              ),
-                            }}
-                          >
-                            {rightPage?.content || ''}
-                          </ReactMarkdown>
+                          {rightPage?.contentAfterImage
+                            ? renderReaderMarkdown(rightPage.contentAfterImage)
+                            : (!rightPage?.inlineImage && renderReaderMarkdown(rightPage?.content || ''))}
                         </div>
                       </div>
                     </motion.div>
@@ -1396,7 +1325,7 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
             className="text-xs font-black uppercase tracking-wider"
             style={{ writingMode: 'vertical-rl', textOrientation: 'mixed' }}
           >
-            Debate
+            {chatReady ? 'Debate' : 'Chat Soon'}
           </div>
         </motion.button>
       )}
@@ -1450,11 +1379,12 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
                     </p>
                     <p className={`text-sm font-semibold ${brightness === 'day' ? 'text-[#71717A]' : 'text-[#A8A29E]'
                       }`}>
-                      Ask questions about characters, themes, plot points, or anything else in the story!
+                      {chatReady ? 'Ask questions about characters, themes, plot points, or anything else in the story!' : 'Story chat unlocks after the reader index finishes building.'}
                     </p>
                   </div>
-                  <div className={`mt-4 p-4 rounded-xl border-3 border-[#18181B] ${brightness === 'day' ? 'bg-[#E9D5FF]' : 'bg-[#3A342E]'
-                    } shadow-[4px_4px_0px_0px_#18181B]`}>
+                  {chatReady && (
+                    <div className={`mt-4 p-4 rounded-xl border-3 border-[#18181B] ${brightness === 'day' ? 'bg-[#E9D5FF]' : 'bg-[#3A342E]'
+                      } shadow-[4px_4px_0px_0px_#18181B]`}>
                     <p className={`text-xs font-bold mb-2 ${brightness === 'day' ? 'text-[#18181B]' : 'text-[#E7E5E4]'
                       }`}>
                       ✨ TRY ASKING:
@@ -1465,7 +1395,8 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
                       <li>• Tell me about the artist</li>
                       <li>• What are the themes of this story?</li>
                     </ul>
-                  </div>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <>
@@ -1614,15 +1545,16 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
                       handleSendMessage();
                     }
                   }}
-                  placeholder="Ask a question about the story..."
+                  placeholder={chatReady ? 'Ask a question about the story...' : 'Chat is still indexing the story...'}
                   className={`flex-1 px-4 py-3 rounded-lg border-4 border-[#18181B] font-medium text-sm transition-all focus:outline-none focus:shadow-[4px_4px_0px_0px_#18181B] ${brightness === 'day'
                     ? 'bg-[#FAF8F3] text-[#18181B] placeholder-[#A1A1AA]'
                     : 'bg-[#1A140E] text-[#E7E5E4] placeholder-[#78716C]'
                     }`}
+                  disabled={!chatReady}
                 />
                 <button
                   onClick={handleSendMessage}
-                  disabled={!inputMessage.trim()}
+                  disabled={!inputMessage.trim() || !chatReady}
                   className={`px-5 py-3 rounded-lg border-4 border-[#18181B] font-black shadow-[4px_4px_0px_0px_#000000] hover:shadow-[6px_6px_0px_0px_#000000] hover:translate-x-[-2px] hover:translate-y-[-2px] transition-all duration-200 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:translate-x-0 disabled:hover:translate-y-0 disabled:hover:shadow-[4px_4px_0px_0px_#000000] ${brightness === 'day'
                     ? 'bg-[#FDE047] text-[#18181B]'
                     : 'bg-[#FDE047] text-[#18181B]'
@@ -1748,7 +1680,19 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
                 </div>
                 <div className="flex items-center justify-between mt-2">
                   <span className="text-xs font-bold text-[#A8A29E]">
-                    {isAudioLoading ? 'Preparing audio...' : isPlaying ? `Speaking as ${currentPart?.speaker_label || 'Narrator'}` : audioManifest.length > 0 ? 'Starter ready' : 'Not Started'}
+                    {isAudioLoading
+                      ? 'Preparing audio...'
+                      : isPlaying
+                        ? `Speaking as ${currentPart?.speaker_label || 'Narrator'}`
+                        : !audioReady
+                          ? 'Audio warming up'
+                        : audioCapability === 'starter_ready'
+                            ? 'Starter ready'
+                          : audioCapability === 'partial'
+                              ? 'More audio generating'
+                              : audioManifest.length > 0
+                                ? 'Audiobook ready'
+                                : 'Not Started'}
                   </span>
                   <span className="text-xs font-bold text-[#A8A29E]">
                     {currentPart ? `Page ${currentPart.page_number}` : `Spread ${currentSpread + 1} of ${totalSpreads}`}
@@ -1771,6 +1715,7 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
                   {/* Play/Pause Button */}
                   <button
                     onClick={handleAudioToggle}
+                    disabled={!audioReady}
                     className="w-16 h-16 rounded-full bg-[#A78BFA] border-4 border-[#18181B] hover:bg-[#C4B5FD] hover:scale-110 transition-all flex items-center justify-center shadow-[6px_6px_0px_0px_#000000] hover:shadow-[8px_8px_0px_0px_#000000] hover:translate-x-[-2px] hover:translate-y-[-2px]"
                   >
                     {isPlaying ? (

@@ -3,9 +3,7 @@
  */
 
 import { useState, useCallback } from 'react';
-import { getAuthToken } from '../lib/firebase';
-
-const FASTAPI_URL = import.meta.env.VITE_FASTAPI_URL || 'http://localhost:8000';
+import { apiPost } from '../lib/api';
 
 export interface ReaderPositionPayload {
     page?: number;
@@ -29,6 +27,12 @@ export interface UseDebateReturn {
     clearMessages: () => void;
 }
 
+interface ChatResponse {
+    answer: string;
+    badge?: string;
+    mode?: string;
+}
+
 export function useDebate(): UseDebateReturn {
     const [messages, setMessages] = useState<DebateMessage[]>([]);
     const [isLoading, setIsLoading] = useState(false);
@@ -50,29 +54,13 @@ export function useDebate(): UseDebateReturn {
         setStreamingText('');
 
         try {
-            const token = await getAuthToken();
-            if (!token) {
-                throw new Error('Start a guest session or sign in to continue.');
-            }
-
-            const response = await fetch(`${FASTAPI_URL}/api/books/${bookId}/chat`, {
-                method: 'POST',
-                headers: {
-                    Authorization: `Bearer ${token}`,
-                    'Content-Type': 'application/json',
-                },
-                body: JSON.stringify({
+            const data = await apiPost<ChatResponse>(
+                `/api/books/${bookId}/chat`,
+                {
                     message: question,
                     reader_position: readerPosition || undefined,
-                }),
-            });
-
-            if (!response.ok) {
-                const errorData = await response.json().catch(() => ({}));
-                throw new Error(errorData.detail || 'Request failed');
-            }
-
-            const data = await response.json();
+                },
+            );
             setActiveBadge(data.badge || null);
             setMessages((prev) => [
                 ...prev,
@@ -86,6 +74,8 @@ export function useDebate(): UseDebateReturn {
         } catch (err: unknown) {
             const message = err instanceof Error ? err.message : 'Request failed';
             setError(message);
+            setActiveBadge(null);
+            // Remove the user message we optimistically added.
             setMessages((prev) => prev.slice(0, -1));
         } finally {
             setIsLoading(false);

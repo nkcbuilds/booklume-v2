@@ -2,17 +2,21 @@
  * useBookStream - Polls canonical book artifacts from the backend.
  *
  * The name is preserved for compatibility with the existing reader component.
+ *
+ * Fix: token is now refreshed on every poll cycle via `apiGet` instead of
+ * being captured once at stream start (stale-token bug).
  */
 
 import { useState, useCallback, useRef } from 'react';
-import { getAuthToken } from '../lib/firebase';
-
-const FASTAPI_URL = (import.meta as unknown as { env: Record<string, string> }).env.VITE_FASTAPI_URL || 'http://localhost:8000';
+import { apiGet, ApiError } from '../lib/api';
 
 export interface InlineImage {
     imageUrl: string;
     imagePrompt: string;
     isLoading: boolean;
+    layout?: 'inline' | 'hero';
+    insertAfterParagraph?: number;
+    placementMode?: string;
 }
 
 export interface BookPage {
@@ -22,6 +26,9 @@ export interface BookPage {
     imageUrl?: string;
     imagePrompt?: string;
     imageStatus?: string;
+    imageLayout?: 'inline' | 'hero';
+    imageInsertAfterParagraph?: number;
+    imagePlacementMode?: string;
     chapterId?: string | null;
     sceneIds?: string[];
     paragraphs?: string[];
@@ -40,6 +47,41 @@ export interface BookContent {
     pdfPages: BookPage[];
 }
 
+export interface BookCapabilities {
+    read?: 'pending' | 'ready';
+    chat?: 'pending' | 'ready';
+    images?: 'pending' | 'partial' | 'ready' | 'error';
+    audio?: 'pending' | 'starter_ready' | 'partial' | 'ready' | 'error';
+}
+
+export interface BookFeatureState {
+    reader_ready?: boolean;
+    analysis_ready?: boolean;
+    chat_ready?: boolean;
+    images_ready?: boolean;
+    audio_starter_ready?: boolean;
+}
+
+export interface PipelinePhaseState {
+    status?: string;
+    progress?: number;
+    started_at?: string | null;
+    finished_at?: string | null;
+    error?: string | null;
+}
+
+export interface BookPipelineStatus {
+    lifecycle_status: string;
+    reader_ready: boolean;
+    visible_page_count: number;
+    page_count: number;
+    capabilities: BookCapabilities;
+    feature_state?: BookFeatureState;
+    phases: Record<string, PipelinePhaseState>;
+    active_jobs: Array<{ job_id: string; job_type: string; status: string; priority: string; attempt: number }>;
+    last_error?: string | null;
+}
+
 export interface UseBookStreamReturn {
     pages: BookPage[];
     bookContent: BookContent;
@@ -48,6 +90,7 @@ export interface UseBookStreamReturn {
     error: string | null;
     progress: number;
     totalPdfPages: number;
+    status: BookPipelineStatus | null;
     startStream: (bookId: string) => Promise<void>;
     stopStream: () => void;
 }
@@ -75,6 +118,9 @@ function normalizePages(data: any[]): BookPage[] {
         imageUrl: page.imageUrl || undefined,
         imagePrompt: page.imagePrompt || undefined,
         imageStatus: page.imageStatus || undefined,
+        imageLayout: page.imageLayout || undefined,
+        imageInsertAfterParagraph: typeof page.imageInsertAfterParagraph === 'number' ? page.imageInsertAfterParagraph : undefined,
+        imagePlacementMode: page.imagePlacementMode || undefined,
         chapterId: page.chapterId || null,
         sceneIds: page.sceneIds || [],
         paragraphs: page.paragraphs || [],
@@ -84,9 +130,23 @@ function normalizePages(data: any[]): BookPage[] {
                 imageUrl: page.imageUrl || '',
                 imagePrompt: page.imagePrompt || '',
                 isLoading: page.imageStatus !== 'generated',
+                layout: page.imageLayout || 'inline',
+                insertAfterParagraph: typeof page.imageInsertAfterParagraph === 'number' ? page.imageInsertAfterParagraph : 0,
+                placementMode: page.imagePlacementMode || 'between_paragraphs',
             }
             : undefined,
     }));
+}
+
+const LEGACY_LIFECYCLE_STATUS_MAP: Record<string, string> = {
+    fully_enriched: 'complete',
+    ready: 'complete',
+    error: 'failed',
+};
+
+function normalizeLifecycleStatus(lifecycleStatus?: string, legacyStatus?: string): string {
+    const raw = (lifecycleStatus || legacyStatus || 'uploaded').toLowerCase();
+    return LEGACY_LIFECYCLE_STATUS_MAP[raw] || raw;
 }
 
 export function useBookStream(): UseBookStreamReturn {
@@ -101,9 +161,11 @@ export function useBookStream(): UseBookStreamReturn {
     const [error, setError] = useState<string | null>(null);
     const [progress, setProgress] = useState(0);
     const [totalPdfPages, setTotalPdfPages] = useState(0);
+    const [status, setStatus] = useState<BookPipelineStatus | null>(null);
 
     const pollTimeoutRef = useRef<number | null>(null);
     const stoppedRef = useRef(false);
+    const runIdRef = useRef(0);
 
     const stopStream = useCallback(() => {
         stoppedRef.current = true;
@@ -117,6 +179,7 @@ export function useBookStream(): UseBookStreamReturn {
     const startStream = useCallback(async (bookId: string) => {
         stopStream();
         stoppedRef.current = false;
+        const thisRunId = ++runIdRef.current;
         setIsStreaming(true);
         setError(null);
         setPages([]);
@@ -124,36 +187,17 @@ export function useBookStream(): UseBookStreamReturn {
         setCurrentPage(0);
         setProgress(0);
         setTotalPdfPages(0);
-
-        const token = await getAuthToken();
-        if (!token) {
-            setError(null);
-            setIsStreaming(false);
-            return;
-        }
+        setStatus(null);
 
         const fetchArtifacts = async () => {
-            if (stoppedRef.current) return;
+            if (stoppedRef.current || runIdRef.current !== thisRunId) return;
 
             try {
-                const [statusResponse, pagesResponse] = await Promise.all([
-                    fetch(`${FASTAPI_URL}/api/books/${bookId}/status`, {
-                        headers: { Authorization: `Bearer ${token}` },
-                    }),
-                    fetch(`${FASTAPI_URL}/api/books/${bookId}/pages`, {
-                        headers: { Authorization: `Bearer ${token}` },
-                    }),
+                // Fresh token is obtained per call by apiGet — no stale-token risk.
+                const [statusData, pageData] = await Promise.all([
+                    apiGet<any>(`/api/books/${bookId}/status`),
+                    apiGet<{ pages: any[] }>(`/api/books/${bookId}/pages`),
                 ]);
-
-                if (!statusResponse.ok) {
-                    throw new Error('Failed to load book status');
-                }
-                if (!pagesResponse.ok) {
-                    throw new Error('Failed to load book pages');
-                }
-
-                const statusData = await statusResponse.json();
-                const pageData = await pagesResponse.json();
 
                 const normalizedPages = normalizePages(pageData.pages || []);
                 setPages(normalizedPages);
@@ -161,21 +205,54 @@ export function useBookStream(): UseBookStreamReturn {
                 setTotalPdfPages(statusData.page_count || normalizedPages.length);
                 setCurrentPage(normalizedPages.length > 0 ? normalizedPages[normalizedPages.length - 1].pageNumber : 0);
 
-                const stages = Object.values(statusData.processing_stages || {}) as Array<{ status?: string }>;
-                const completed = stages.filter((stage) => stage.status === 'completed').length;
-                const inProgress = stages.some((stage) => stage.status === 'in_progress');
-                const nextProgress = stages.length
-                    ? Math.round(((completed + (inProgress ? 0.5 : 0)) / stages.length) * 100)
-                    : 100;
-                setProgress(statusData.status === 'fully_enriched' ? 100 : nextProgress);
+                const lifecycleStatus = normalizeLifecycleStatus(statusData.lifecycle_status, statusData.status);
+                const featureState = statusData.feature_state || {};
+                const readerReady = typeof statusData.reader_ready === 'boolean'
+                    ? statusData.reader_ready
+                    : Boolean(
+                        featureState.reader_ready
+                        || ['reader_ready', 'enriching', 'complete'].includes(lifecycleStatus)
+                    );
 
-                const shouldContinue = !['fully_enriched', 'failed'].includes(statusData.status);
+                const nextStatus: BookPipelineStatus = {
+                    lifecycle_status: lifecycleStatus,
+                    reader_ready: readerReady,
+                    visible_page_count: statusData.visible_page_count || normalizedPages.length,
+                    page_count: statusData.page_count || normalizedPages.length,
+                    capabilities: statusData.capabilities || {},
+                    feature_state: featureState,
+                    phases: statusData.phases || {},
+                    active_jobs: statusData.active_jobs || [],
+                    last_error: statusData.last_error || null,
+                };
+                setStatus(nextStatus);
+
+                const phaseProgress = Object.values(nextStatus.phases || {}).reduce<number>((best, phase) => {
+                    const p = phase as PipelinePhaseState;
+                    const progressValue = typeof p.progress === 'number' ? p.progress : 0;
+                    return Math.max(best, progressValue);
+                }, 0);
+                const visibleProgress = nextStatus.page_count > 0
+                    ? Math.round((nextStatus.visible_page_count / nextStatus.page_count) * 100)
+                    : 0;
+                const nextProgress = lifecycleStatus === 'complete'
+                    ? 100
+                    : Math.max(visibleProgress, phaseProgress);
+                setProgress(nextProgress);
+
+                const shouldContinue = !['complete', 'failed', 'error'].includes(lifecycleStatus);
                 setIsStreaming(shouldContinue);
 
                 if (shouldContinue && !stoppedRef.current) {
                     pollTimeoutRef.current = window.setTimeout(fetchArtifacts, 2000);
                 }
             } catch (err: unknown) {
+                // No token yet — not an error, just not ready.
+                if (err instanceof ApiError && err.status === 401) {
+                    setError(null);
+                    setIsStreaming(false);
+                    return;
+                }
                 const message = err instanceof Error ? err.message : 'Failed to load book';
                 setError(message);
                 setIsStreaming(false);
@@ -193,6 +270,7 @@ export function useBookStream(): UseBookStreamReturn {
         error,
         progress,
         totalPdfPages,
+        status,
         startStream,
         stopStream,
     };
