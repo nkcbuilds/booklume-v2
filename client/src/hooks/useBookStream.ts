@@ -170,6 +170,8 @@ export function useBookStream(): UseBookStreamReturn {
     const errorCountRef = useRef(0);
     const lastBookIdRef = useRef<string | null>(null);
     const MAX_RETRIES = 10;
+    const MAX_COMPLETE_NO_PAGES_POLLS = 5;
+    const completeNoPagesCountRef = useRef(0);
 
     const stopStream = useCallback(() => {
         stoppedRef.current = true;
@@ -184,6 +186,7 @@ export function useBookStream(): UseBookStreamReturn {
         stopStream();
         stoppedRef.current = false;
         errorCountRef.current = 0;
+        completeNoPagesCountRef.current = 0;
         lastBookIdRef.current = bookId;
         const thisRunId = ++runIdRef.current;
         setIsStreaming(true);
@@ -254,11 +257,20 @@ export function useBookStream(): UseBookStreamReturn {
                 // OR if status is complete but we have no pages yet (race condition)
                 const processingDone = ['complete', 'failed', 'error'].includes(lifecycleStatus);
                 const hasPages = normalizedPages.length > 0;
-                const shouldContinue = !processingDone || (!hasPages && lifecycleStatus === 'complete');
+                if (!hasPages && lifecycleStatus === 'complete') {
+                    completeNoPagesCountRef.current += 1;
+                } else {
+                    completeNoPagesCountRef.current = 0;
+                }
+                const shouldContinue = !processingDone || (
+                    !hasPages && lifecycleStatus === 'complete' && completeNoPagesCountRef.current < MAX_COMPLETE_NO_PAGES_POLLS
+                );
                 setIsStreaming(shouldContinue);
 
                 if (shouldContinue && !stoppedRef.current) {
                     pollTimeoutRef.current = window.setTimeout(fetchArtifacts, 2000);
+                } else if (!shouldContinue && !hasPages && lifecycleStatus === 'complete') {
+                    setError('Book processing reported complete but no pages were found.');
                 }
             } catch (err: unknown) {
                 // No token yet — not an error, just not ready.

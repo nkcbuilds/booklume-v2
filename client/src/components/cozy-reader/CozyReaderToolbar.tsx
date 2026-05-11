@@ -66,6 +66,9 @@ export function CozyReaderToolbar({
           <button
             onClick={handleZoomOut}
             disabled={fontSize <= 10}
+            aria-label="Zoom out"
+            title="Zoom out"
+            type="button"
             className={`p-2 ${brightness === 'day' ? 'hover:bg-[#E5E1D8]' : 'hover:bg-[#52443A]'} rounded-lg transition-colors disabled:opacity-30 disabled:cursor-not-allowed`}
           >
             <ZoomOut className={`w-5 h-5 ${brightness === 'day' ? 'text-[#71717A]' : 'text-[#A8A29E]'}`} />
@@ -74,6 +77,11 @@ export function CozyReaderToolbar({
           <div className="relative">
             <button
               onClick={() => setShowLanguageMenu(!showLanguageMenu)}
+              aria-label="Select language"
+              aria-haspopup="menu"
+              aria-expanded={showLanguageMenu && !isTranslating}
+              title="Select language"
+              type="button"
               className={`p-2 ${brightness === 'day' ? 'hover:bg-[#E5E1D8]' : 'hover:bg-[#52443A]'} rounded-lg transition-colors ${showLanguageMenu && !isTranslating ? 'bg-[#FDE047]' : ''}`}
             >
               {isTranslating ? (
@@ -161,6 +169,9 @@ export function CozyReaderToolbar({
           <button
             onClick={handleZoomIn}
             disabled={fontSize >= 24}
+            aria-label="Zoom in"
+            title="Zoom in"
+            type="button"
             className={`p-2 ${brightness === 'day' ? 'hover:bg-[#E5E1D8]' : 'hover:bg-[#52443A]'} rounded-lg transition-colors disabled:opacity-30 disabled:cursor-not-allowed`}
           >
             <ZoomIn className={`w-5 h-5 ${brightness === 'day' ? 'text-[#71717A]' : 'text-[#A8A29E]'}`} />
@@ -170,6 +181,9 @@ export function CozyReaderToolbar({
 
           <button
             onClick={() => setBrightness(brightness === 'day' ? 'night' : 'day')}
+            aria-label={brightness === 'day' ? 'Switch to night mode' : 'Switch to day mode'}
+            title={brightness === 'day' ? 'Switch to night mode' : 'Switch to day mode'}
+            type="button"
             className={`p-2 ${brightness === 'day' ? 'hover:bg-[#E5E1D8]' : 'hover:bg-[#52443A]'} rounded-lg transition-colors`}
           >
             {brightness === 'day' ? (

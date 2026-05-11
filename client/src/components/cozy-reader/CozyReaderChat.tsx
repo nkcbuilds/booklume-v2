@@ -83,6 +83,9 @@ export function CozyReaderChat({
                 </div>
                 <button
                   onClick={() => setDebateModeOpen(false)}
+                  aria-label="Close debate"
+                  title="Close debate"
+                  type="button"
                   className="w-10 h-10 rounded-lg border-3 border-[#18181B] bg-white hover:bg-[#F5F2E9] transition-colors flex items-center justify-center shadow-[3px_3px_0px_0px_#18181B] hover:shadow-[4px_4px_0px_0px_#18181B] hover:translate-x-[-1px] hover:translate-y-[-1px]"
                 >
                   <X className="w-5 h-5 text-[#18181B]" strokeWidth={3} />
@@ -268,6 +271,9 @@ export function CozyReaderChat({
                 <button
                   onClick={handleSendMessage}
                   disabled={!inputMessage.trim() || !chatReady}
+                  aria-label="Send message"
+                  title="Send message"
+                  type="button"
                   className={`px-5 py-3 rounded-lg border-4 border-[#18181B] font-black shadow-[4px_4px_0px_0px_#000000] hover:shadow-[6px_6px_0px_0px_#000000] hover:translate-x-[-2px] hover:translate-y-[-2px] transition-all duration-200 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:translate-x-0 disabled:hover:translate-y-0 disabled:hover:shadow-[4px_4px_0px_0px_#000000] bg-[#FDE047] text-[#18181B]`}
                 >
                   <Send className="w-5 h-5" strokeWidth={3} />

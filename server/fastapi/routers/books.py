@@ -368,7 +368,13 @@ async def stream_book(book_id: str, token: dict = Depends(verify_firebase_token)
         doc.to_dict()
         for doc in book_ref.collection("pages").order_by("page_number").stream()
     ]
-    if stored_pages:
+    book_doc_full = book_ref.get().to_dict()
+    total_pages_expected = book_doc_full.get("total_pages", 0) or book_doc_full.get("page_count", 0)
+    processing_complete = book_doc_full.get("processing_complete", False) or (
+        total_pages_expected > 0 and len(stored_pages) >= total_pages_expected
+    )
+
+    if stored_pages and processing_complete:
 
         async def generate_stored_stream():
             for page_data in stored_pages:
@@ -454,10 +460,28 @@ async def stream_book(book_id: str, token: dict = Depends(verify_firebase_token)
                                 },
                                 merge=True,
                             )
+                            book_ref.collection("image_assets").document(str(page)).set(
+                                {
+                                    "page_anchor": page,
+                                    "image_url": storage_url,
+                                    "image_prompt": scene,
+                                    "has_inline_image": True,
+                                },
+                                merge=True,
+                            )
                         else:
                             page_ref = book_ref.collection("pages").document(str(page))
                             page_ref.set(
                                 {
+                                    "image_prompt": scene,
+                                    "has_inline_image": True,
+                                    "image_not_persisted": True,
+                                },
+                                merge=True,
+                            )
+                            book_ref.collection("image_assets").document(str(page)).set(
+                                {
+                                    "page_anchor": page,
                                     "image_prompt": scene,
                                     "has_inline_image": True,
                                     "image_not_persisted": True,

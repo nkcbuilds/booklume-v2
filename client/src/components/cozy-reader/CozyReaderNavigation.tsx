@@ -29,6 +29,9 @@ export function CozyReaderNavigation({
       <button
         onClick={goToPreviousPage}
         disabled={currentSpread === 0}
+        aria-label="Previous page"
+        title="Previous page"
+        type="button"
         className={`pointer-events-auto p-3 rounded-lg border-4 border-[#18181B] shadow-[4px_4px_0px_0px_#000000] hover:shadow-[6px_6px_0px_0px_#000000] hover:translate-x-[-2px] hover:translate-y-[-2px] transition-all duration-200 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:translate-x-0 disabled:hover:translate-y-0 disabled:hover:shadow-[4px_4px_0px_0px_#000000] ${brightness === 'day'
           ? 'bg-white text-[#18181B]'
           : 'bg-[#2A2520] border-[#A8A29E] text-[#E7E5E4]'
@@ -44,6 +47,9 @@ export function CozyReaderNavigation({
       <button
         onClick={goToNextPage}
         disabled={currentSpread >= totalSpreads - 1}
+        aria-label="Next page"
+        title="Next page"
+        type="button"
         className={`pointer-events-auto p-3 rounded-lg border-4 border-[#18181B] shadow-[4px_4px_0px_0px_#000000] hover:shadow-[6px_6px_0px_0px_#000000] hover:translate-x-[-2px] hover:translate-y-[-2px] transition-all duration-200 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:translate-x-0 disabled:hover:translate-y-0 disabled:hover:shadow-[4px_4px_0px_0px_#000000] ${brightness === 'day'
           ? 'bg-white text-[#18181B]'
           : 'bg-[#2A2520] border-[#A8A29E] text-[#E7E5E4]'

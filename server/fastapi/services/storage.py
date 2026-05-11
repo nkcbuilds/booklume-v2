@@ -37,6 +37,13 @@ class StorageService:
                 )
         return self._bucket
 
+    def _safe_path(self, book_id: str, relative_path: str) -> Path:
+        base_dir = (self.runtime_dir / "books" / book_id).resolve()
+        target = (base_dir / relative_path.lstrip("/")).resolve()
+        if not target.is_relative_to(base_dir):
+            raise ValueError(f"Invalid path: {relative_path}")
+        return target
+
     def get_url(self, book_id: str, relative_path: str) -> str:
         """Get the URL for a runtime asset."""
         return f"/runtime/books/{book_id}/{relative_path.lstrip('/')}"
@@ -65,7 +72,7 @@ class StorageService:
         else:
             pass
 
-        file_path = self.runtime_dir / "books" / book_id / relative_path.lstrip("/")
+        file_path = self._safe_path(book_id, relative_path)
         file_path.parent.mkdir(parents=True, exist_ok=True)
         file_path.write_bytes(content)
         return str(file_path)
@@ -89,7 +96,7 @@ class StorageService:
         else:
             pass
 
-        file_path = self.runtime_dir / "books" / book_id / relative_path.lstrip("/")
+        file_path = self._safe_path(book_id, relative_path)
         if not file_path.exists():
             return None
         return file_path.read_bytes()
@@ -127,7 +134,7 @@ class StorageService:
         else:
             pass
 
-        target_dir = self.runtime_dir / "books" / book_id / prefix_path
+        target_dir = self._safe_path(book_id, prefix_path)
         if target_dir.exists():
             if target_dir.is_dir():
                 shutil.rmtree(target_dir, ignore_errors=True)

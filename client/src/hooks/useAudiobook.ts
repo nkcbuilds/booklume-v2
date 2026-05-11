@@ -67,6 +67,7 @@ export function useAudiobook(): UseAudiobookReturn {
     const queueRef = useRef<AudioPart[]>([]);
     const activeBookIdRef = useRef<string | null>(null);
     const currentAudioObjectUrlRef = useRef<string | null>(null);
+    const abortControllerRef = useRef<AbortController | null>(null);
     const totalReadyParts = useMemo(
         () => manifest.flatMap((segment) => segment.parts).filter((part) => part.status === 'ready').length,
         [manifest]
@@ -86,6 +87,12 @@ export function useAudiobook(): UseAudiobookReturn {
     }, []);
 
     const resolveAudioSource = useCallback(async (url?: string | null): Promise<string | null> => {
+        if (abortControllerRef.current) {
+            abortControllerRef.current.abort();
+        }
+        const controller = new AbortController();
+        abortControllerRef.current = controller;
+
         const normalized = normalizeUrl(url);
         if (!normalized) return null;
 
@@ -105,15 +112,22 @@ export function useAudiobook(): UseAudiobookReturn {
             }
         }
 
-        const response = await apiFetch(runtimePath);
-        if (!response.ok) {
-            return null;
+        try {
+            const response = await apiFetch(runtimePath, { signal: controller.signal });
+            if (!response.ok) {
+                return null;
+            }
+            const blob = await response.blob();
+            clearCurrentAudioObjectUrl();
+            const objectUrl = URL.createObjectURL(blob);
+            currentAudioObjectUrlRef.current = objectUrl;
+            return objectUrl;
+        } catch (err) {
+            if (err instanceof Error && err.name === 'AbortError') {
+                return null;
+            }
+            throw err;
         }
-        const blob = await response.blob();
-        clearCurrentAudioObjectUrl();
-        const objectUrl = URL.createObjectURL(blob);
-        currentAudioObjectUrlRef.current = objectUrl;
-        return objectUrl;
     }, [clearCurrentAudioObjectUrl]);
 
     const loadManifest = useCallback(async (bookId: string): Promise<AudioSegment[]> => {

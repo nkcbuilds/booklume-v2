@@ -333,7 +333,7 @@ class CanonicalBookPipeline:
     def _update_book(self, book_id: str, payload: dict[str, Any]) -> None:
         try:
             self.db.collection("books").document(book_id).update(payload)
-        except Exception as e:
+        except g_firestore.exceptions.NotFound:
             # If the document does not exist, update will fail.
             # This acts as consistency protection against recreating a deleted book.
             LOGGER.warning(
@@ -1569,13 +1569,17 @@ class CanonicalBookPipeline:
                 prompt_pack["prompt_pack"],
                 aspect_ratio=prompt_pack.get("aspect_ratio", "16:9"),
             )
-            if image_base64:
+            if image_base64 and len(image_base64) > 0:
                 content = base64.b64decode(image_base64)
-                storage_service.save_file(
-                    book_id, relative_path, content, content_type="image/png"
-                )
-                asset["status"] = "generated"
-                asset["image_url"] = self.get_runtime_url(book_id, relative_path)
+                if len(content) > 0:
+                    storage_service.save_file(
+                        book_id, relative_path, content, content_type="image/png"
+                    )
+                    asset["status"] = "generated"
+                    asset["image_url"] = self.get_runtime_url(book_id, relative_path)
+                else:
+                    asset["status"] = "error"
+                    asset["error"] = "Image generation returned an empty result"
             else:
                 asset["status"] = "error"
                 asset["error"] = "Image generation returned an empty result"
@@ -1966,7 +1970,11 @@ class CanonicalBookPipeline:
             segment.to_dict()
             for segment in book_ref.collection("audio_segments").stream()
         ]
-        existing_ids = {segment["segment_id"] for segment in existing_segments}
+        existing_ids = {
+            segment["segment_id"]
+            for segment in existing_segments
+            if segment.get("status") in {"ready", "completed"}
+        }
         return self.enqueue_audio_backfill_jobs(
             book_id,
             book_data.get("artifact_version") or "v1",
@@ -2059,8 +2067,8 @@ class CanonicalBookPipeline:
             pdf_path = Path(pdf_path).name
 
         pdf_content = storage_service.read_file(book_id, pdf_path or "source.pdf")
-        if not pdf_content:
-            raise RuntimeError("Stored PDF not found for processing.")
+        if not pdf_content or len(pdf_content) == 0:
+            raise RuntimeError("Stored PDF is empty or invalid for processing.")
 
         merged = self._merge_book_runtime(
             book_data,

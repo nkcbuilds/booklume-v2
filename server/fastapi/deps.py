@@ -138,13 +138,21 @@ def verify_firebase_token(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Token has expired"
         )
+    except auth.RevokedIdTokenError as exc:
+        print(
+            f"[Auth] Revoked token for project {firebase_admin.get_app().project_id}: {exc}"
+        )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Token has been revoked"
+        )
     except Exception as exc:
         print(
-            "[Auth] Authentication failed for project "
+            "[Auth] Authentication service error for project "
             f"{firebase_admin.get_app().project_id}: {type(exc).__name__}: {exc}"
         )
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication failed"
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication service unavailable",
         )
 
 

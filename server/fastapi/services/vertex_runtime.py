@@ -19,9 +19,7 @@ def ensure_vertex_initialized(location: str) -> None:
     if not project_id:
         return
 
-    target_location = (location or "global").strip()
-    if not target_location:
-        target_location = "global"
+    target_location = (location or "").strip() or "global"
 
     with _LOCK:
         if _CURRENT_LOCATION == target_location:

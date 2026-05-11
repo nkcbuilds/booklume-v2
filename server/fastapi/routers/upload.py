@@ -117,7 +117,14 @@ async def create_uploaded_book_record(
         }
     )
 
-    await pipeline_service.ensure_book_processing(book_id)
+    try:
+        await pipeline_service.ensure_book_processing(book_id)
+    except Exception:
+        db.collection("books").document(book_id).delete()
+        if pdf_storage_path:
+            from services.storage import storage_service
+            storage_service.delete_book_dir(book_id)
+        raise
     return {
         "book_id": book_id,
         "title": final_title,

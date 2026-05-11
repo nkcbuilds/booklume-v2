@@ -4,12 +4,12 @@ Last updated: 2026-03-16
 
 ## Current Status
 
-- Active PR: `PR 6: Structural Cleanup and Performance`
-- Branch: `pr6-structural-cleanup-performance`
-- PR URL: `https://github.com/nkcbuilds/the-BookLume/pull/6`
-- Review note included: `@coderabbit please look at the new commits`
+- Active PR: `PR 1: Runtime services, audio streaming, and UI enhancements`
+- Branch: `pr/fix-loading-error-clean`
+- PR URL: `https://github.com/nkcbuilds/booklume-v2/pull/1`
+- Review note included: `@coderabbit`
 - PR state: open
-- Current follow-up: final review + merge readiness checks for PR 6
+- Current follow-up: addressing CodeRabbit and Codex review feedback
 
 ## What We Completed In PR 1
 

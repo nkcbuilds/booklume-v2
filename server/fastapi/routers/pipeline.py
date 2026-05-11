@@ -89,7 +89,10 @@ async def process_pipeline_pubsub(request: Request):
     data = message.get("data")
     if not data:
         raise HTTPException(status_code=400, detail="Missing Pub/Sub message data")
-    decoded = json.loads(base64.b64decode(data).decode("utf-8"))
+    try:
+        decoded = json.loads(base64.b64decode(data).decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, json.JSONDecodeError):
+        raise HTTPException(status_code=400, detail="Malformed Pub/Sub message data")
     job_id = decoded.get("job_id")
     if not job_id:
         raise HTTPException(status_code=400, detail="Missing job_id")

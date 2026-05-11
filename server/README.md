@@ -46,7 +46,7 @@ Copy them to `.env` locally and fill in your project-specific values.
 
 - Client: `http://localhost:3000`
 - FastAPI: `http://localhost:8000`
-- Worker: `http://localhost:8001`
+- Worker: compatibility entrypoint only (not started in default local flow)
 
 ## Run Locally
 
@@ -73,7 +73,7 @@ uvicorn main:app --reload --port 8000
 ## Notes
 
 - The current BookLume client talks directly to the API service for protected book and reader flows.
-- This checkout currently uses in-process pipeline dispatch for local development; `server/fastapi/worker.py` now exists only as a compatibility ASGI entrypoint.
+- This checkout currently uses in-process pipeline dispatch for local development; `server/fastapi/worker.py` now exists only as a compatibility ASGI entrypoint. The worker endpoint (`http://localhost:8001`) is only required for remote/production deployments or advanced testing.
 - Library listing defaults to client-side sort to avoid hard-failing on missing Firestore composite indexes in dev. To force server-side sorting, set `BOOKS_QUERY_SERVER_SORT=true` and create the recommended composite index (`books`: `user_id` asc + `created_at` desc).
 - `PIPELINE_INLINE_DISPATCH=true` keeps local development usable without Pub/Sub. Production can still use a separate worker/service if that is added back.
 - If auth succeeds locally but browser requests fail, check Firebase authorized domains and FastAPI `CORS_ORIGINS` first.

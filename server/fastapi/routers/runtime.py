@@ -2,6 +2,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from deps import verify_firebase_token, ensure_book_owner
+from services.storage import storage_service
 
 router = APIRouter()
 
@@ -38,8 +39,6 @@ async def serve_runtime_media(
     ensure_book_owner(book_id, token.get("uid"))
     safe_path = _sanitize_runtime_path(file_path)
 
-    from services.storage import storage_service
-
     content = storage_service.get_file_stream(book_id, safe_path)
 
     if content is None:
@@ -48,4 +47,5 @@ async def serve_runtime_media(
     suffix = Path(safe_path).suffix.lower()
     media_type = _RUNTIME_MEDIA_TYPES.get(suffix, "application/octet-stream")
 
-    return StreamingResponse(iter([content]), media_type=media_type)
+    from io import BytesIO
+    return StreamingResponse(BytesIO(content), media_type=media_type)

@@ -43,6 +43,13 @@ async def translate_book_pages(
                 continue
 
             if not original_text.strip():
+                translation_ref.collection("pages").document(str(page_number)).set(
+                    {
+                        "page_number": page_number,
+                        "text_content": "",
+                        "original_text": original_text,
+                    }
+                )
                 translated_count += 1
                 continue
 
@@ -155,6 +162,23 @@ async def translate_book(
         trans_data = translation_doc.to_dict()
         status = trans_data.get("status", "pending")
         translated_count = trans_data.get("translated_pages", 0)
+
+        if status != "completed" and translated_count < total_pages:
+            translation_ref.update({"status": "pending"})
+            background_tasks.add_task(
+                translate_book_pages,
+                book_id=book_id,
+                target_lang=target_lang,
+                book_ref=book_ref,
+                translation_ref=translation_ref,
+            )
+            return TranslationStatusResponse(
+                book_id=book_id,
+                target_language=target_lang,
+                status="pending",
+                translated_pages=translated_count,
+                total_pages=total_pages,
+            )
 
         return TranslationStatusResponse(
             book_id=book_id,

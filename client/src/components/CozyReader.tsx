@@ -174,6 +174,13 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
   // Page flow hook
   const { spreads, totalSpreads, totalRenderedPages } = usePageFlow(pagesWithTranslations, fontSize);
 
+  // Clamp currentSpread when totalSpreads changes to avoid out-of-range index
+  useEffect(() => {
+    if (totalSpreads > 0 && currentSpread >= totalSpreads) {
+      setCurrentSpread(Math.min(currentSpread, Math.max(0, totalSpreads - 1)));
+    }
+  }, [totalSpreads, currentSpread]);
+
   // Current spread data (must be before callbacks that use currentReaderPosition)
   const currentSpreadData = spreads[currentSpread] || { spreadIndex: 0, leftPage: null, rightPage: null };
   const leftPage = currentSpreadData.leftPage;
