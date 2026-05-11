@@ -17,6 +17,18 @@ _RUNTIME_MEDIA_TYPES: dict[str, str] = {
 }
 
 
+def _sanitize_runtime_path(file_path: str) -> str:
+    normalized = file_path.replace("\\", "/")
+    parts = [part for part in normalized.split("/") if part and part != "."]
+    if not parts:
+        raise HTTPException(status_code=400, detail="Invalid runtime file path")
+    if any(part == ".." for part in parts):
+        raise HTTPException(status_code=400, detail="Invalid runtime file path")
+    if any(":" in part for part in parts):
+        raise HTTPException(status_code=400, detail="Invalid runtime file path")
+    return "/".join(parts)
+
+
 @router.get("/runtime/books/{book_id}/{file_path:path}")
 async def serve_runtime_media(
     book_id: str,
@@ -24,20 +36,16 @@ async def serve_runtime_media(
     token: dict = Depends(verify_firebase_token),
 ):
     ensure_book_owner(book_id, token.get("uid"))
+    safe_path = _sanitize_runtime_path(file_path)
 
     from services.storage import storage_service
 
-    def iter_content():
-        data = storage_service.get_file_stream(book_id, file_path)
-        if data is not None:
-            yield data
-
-    content = storage_service.get_file_stream(book_id, file_path)
+    content = storage_service.get_file_stream(book_id, safe_path)
 
     if content is None:
         raise HTTPException(status_code=404, detail="File not found")
 
-    suffix = Path(file_path).suffix.lower()
+    suffix = Path(safe_path).suffix.lower()
     media_type = _RUNTIME_MEDIA_TYPES.get(suffix, "application/octet-stream")
 
     return StreamingResponse(iter([content]), media_type=media_type)

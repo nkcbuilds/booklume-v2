@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>BookLume - How It Works</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0f172a; color: #e2e8f0; padding: 40px 20px; }
+        h1 { text-align: center; color: #f8fafc; margin-bottom: 8px; font-size: 28px; }
+        .subtitle { text-align: center; color: #94a3b8; margin-bottom: 40px; font-size: 14px; }
+        .flow { display: flex; flex-direction: column; gap: 24px; max-width: 900px; margin: 0 auto; }
+        .phase { background: #1e293b; border-radius: 12px; padding: 24px; border: 1px solid #334155; }
+        .phase-title { font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 16px; display: flex; align-items: center; gap: 10px; }
+        .phase-title .num { background: #3b82f6; color: white; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 12px; }
+        .phase-title.reader { color: #22d3ee; }
+        .phase-title.reader .num { background: #22d3ee; color: #0f172a; }
+        .phase-title.ai { color: #a78bfa; }
+        .phase-title.ai .num { background: #a78bfa; color: #0f172a; }
+        .phase-title.audio { color: #f472b6; }
+        .phase-title.audio .num { background: #f472b6; color: #0f172a; }
+        .steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+        .step { background: #0f172a; border-radius: 8px; padding: 16px; border: 1px solid #334155; }
+        .step-icon { font-size: 20px; margin-bottom: 8px; }
+        .step-name { font-weight: 600; font-size: 14px; margin-bottom: 4px; }
+        .step-desc { font-size: 12px; color: #94a3b8; line-height: 1.5; }
+        .connector { text-align: center; color: #475569; font-size: 20px; padding: 8px 0; }
+        .user-flow { background: linear-gradient(135deg, #1e293b 0%, #2d3a5a 100%); border: 1px solid #3b82f6; }
+        .user-flow .step { background: #0f172a; border-color: #1e40af; }
+        .arrow-down { text-align: center; font-size: 24px; color: #3b82f6; padding: 12px 0; }
+        .highlight-box { background: #1e293b; border-radius: 8px; padding: 16px; margin-top: 16px; border-left: 4px solid #3b82f6; }
+        .highlight-box h4 { font-size: 13px; color: #94a3b8; margin-bottom: 8px; text-transform: uppercase; letter-spacing: 0.5px; }
+        .highlight-box p { font-size: 13px; color: #cbd5e1; line-height: 1.6; }
+        .tag { display: inline-block; background: #334155; padding: 2px 8px; border-radius: 4px; font-size: 11px; margin: 2px; }
+        .tag.ready { background: #166534; color: #bbf7d0; }
+        .tag.pending { background: #854d0e; color: #fef08a; }
+    </style>
+</head>
+<body>
+    <h1>BookLume Flow Diagram</h1>
+    <p class="subtitle">How a PDF becomes an AI-enhanced reading experience</p>
+
+    <div class="flow">
+
+        <!-- PHASE 1: Upload -->
+        <div class="phase user-flow">
+            <div class="phase-title"><span class="num">1</span> Upload</div>
+            <div class="steps">
+                <div class="step">
+                    <div class="step-icon">📄</div>
+                    <div class="step-name">User Uploads PDF</div>
+                    <div class="step-desc">Select PDF from device. Frontend validates file type and size (max 50MB).</div>
+                </div>
+                <div class="step">
+                    <div class="step-icon">🔥</div>
+                    <div class="step-name">Firebase Auth</div>
+                    <div class="step-desc">Token attached to every request. Guest users get anonymous session automatically.</div>
+                </div>
+                <div class="step">
+                    <div class="step-icon">⬆️</div>
+                    <div class="step-name">POST /api/books/upload</div>
+                    <div class="step-desc">Multipart form upload. PDF stored in Firebase Storage or local fallback.</div>
+                </div>
+                <div class="step">
+                    <div class="step-icon">📦</div>
+                    <div class="step-name">Firestore Book Doc</div>
+                    <div class="step-desc">Created with status: <span class="tag pending">uploaded</span>. Lifecycle begins.</div>
+                </div>
+            </div>
+        </div>
+
+        <div class="arrow-down">↓</div>
+
+        <!-- PHASE 2: Pipeline -->
+        <div class="phase">
+            <div class="phase-title"><span class="num">2</span> Pipeline (Backend Jobs)</div>
+            <div class="steps">
+                <div class="step">
+                    <div class="step-icon">🔍</div>
+                    <div class="step-name">ingest_pdf</div>
+                    <div class="step-desc">PyMuPDF extracts text from each page. Pages stored in Firestore subcollection.</div>
+                </div>
+                <div class="step">
+                    <div class="step-icon">📑</div>
+                    <div class="step-name">reader_index</div>
+                    <div class="step-desc">AI analyzes content: chapters, scenes, characters, dialogue, glossary, image/audio plans.</div>
+                </div>
+                <div class="step">
+                    <div class="step-icon">🎨</div>
+                    <div class="step-name">image_generation</div>
+                    <div class="step-desc">Gemini creates scene illustrations based on visual style bible. Stored in Firestore.</div>
+                </div>
+                <div class="step">
+                    <div class="step-icon">🎙️</div>
+                    <div class="step-name">audio_starter</div>
+                    <div class="step-desc">Vertex AI TTS generates first playable audio segment (starter-01).</div>
+                </div>
+                <div class="step">
+                    <div class="step-icon">🔊</div>
+                    <div class="step-name">audio_backfill</div>
+                    <div class="step-desc">Remaining audio segments generated with voice cast (narrator + character voices).</div>
+                </div>
+            </div>
+            <div class="highlight-box">
+                <h4>Job Queue System</h4>
+                <p>Firestore <code>pipeline_jobs/{job_id}</code> with lease mechanism. In dev: jobs run inline (<code>PIPELINE_INLINE_DISPATCH=true</code>). In prod: Google Cloud Pub/Sub dispatches jobs to workers.</p>
+            </div>
+        </div>
+
+        <div class="arrow-down">↓</div>
+
+        <!-- PHASE 3: Reader Ready -->
+        <div class="phase user-flow">
+            <div class="phase-title reader"><span class="num">3</span> Reader Ready</div>
+            <div class="steps">
+                <div class="step">
+                    <div class="step-icon">📖</div>
+                    <div class="step-name">CozyReader</div>
+                    <div class="step-desc">Dual-page spread reader with paper texture and 3D transforms. Available immediately after ingest.</div>
+                </div>
+                <div class="step">
+                    <div class="step-icon">📝</div>
+                    <div class="step-name">Markdown Rendering</div>
+                    <div class="step-desc">Page text rendered as styled markdown. Inline and hero illustrations integrated.</div>
+                </div>
+                <div class="step">
+                    <div class="step-icon">🌙</div>
+                    <div class="step-name">Day/Night Themes</div>
+                    <div class="step-desc">Toggle between light and dark reading modes. Preferences saved to localStorage.</div>
+                </div>
+                <div class="step">
+                    <div class="step-icon">⌨️</div>
+                    <div class="step-name">Keyboard Nav</div>
+                    <div class="step-desc">Arrow keys navigate spreads. Chat panel toggles with keyboard shortcut.</div>
+                </div>
+            </div>
+        </div>
+
+        <div class="arrow-down">↓</div>
+
+        <!-- PHASE 4: AI Features -->
+        <div class="phase">
+            <div class="phase-title ai"><span class="num">4</span> AI Features</div>
+            <div class="steps">
+                <div class="step">
+                    <div class="step-icon">💬</div>
+                    <div class="step-name">Smart Chat</div>
+                    <div class="step-desc">Ask questions about the book. Context bounded by current reading position (no spoilers). Modes: story, character, explain.</div>
+                </div>
+                <div class="step">
+                    <div class="step-icon">📖</div>
+                    <div class="step-name">Selection Explain</div>
+                    <div class="step-desc">Select any word → two-agent lookup: dictionary definition + story context from glossary.</div>
+                </div>
+                <div class="step">
+                    <div class="step-icon">🌐</div>
+                    <div class="step-name">Translation</div>
+                    <div class="step-desc">12 languages supported. Async background translation with polling status updates.</div>
+                </div>
+                <div class="step">
+                    <div class="step-icon">🎭</div>
+                    <div class="step-name">Character Mode</div>
+                    <div class="step-desc">Chat in-character using character profiles with visual identity data.</div>
+                </div>
+            </div>
+            <div class="highlight-box">
+                <h4>Spoiler Safety</h4>
+                <p>All AI features (chat, definitions) only use context up to the user's current visible page. Progress is tracked per-spread, not per-page, for smooth dual-page reading.</p>
+            </div>
+        </div>
+
+        <div class="arrow-down">↓</div>
+
+        <!-- PHASE 5: Audiobook -->
+        <div class="phase">
+            <div class="phase-title audio"><span class="num">5</span> Audiobook</div>
+            <div class="steps">
+                <div class="step">
+                    <div class="step-icon">🎧</div>
+                    <div class="step-name">Audio Manifest</div>
+                    <div class="step-desc">GET /api/books/{id}/audio/manifest returns all segments with signed playback URLs.</div>
+                </div>
+                <div class="step">
+                    <div class="step-icon">▶️</div>
+                    <div class="step-name">HTML5 Playback</div>
+                    <div class="step-desc">Built-in audio player with queue management. Syncs with current reading position.</div>
+                </div>
+                <div class="step">
+                    <div class="step-icon">🎙️</div>
+                    <div class="step-name">Voice Cast</div>
+                    <div class="step-desc">Narrator voice for narration. Character voices for dialogue segments (assigned in audio plan).</div>
+                </div>
+            </div>
+        </div>
+
+        <div class="arrow-down">↓</div>
+
+        <!-- PHASE 6: Account -->
+        <div class="phase user-flow">
+            <div class="phase-title"><span class="num">6</span> Account & Library</div>
+            <div class="steps">
+                <div class="step">
+                    <div class="step-icon">👤</div>
+                    <div class="step-name">Guest Session</div>
+                    <div class="step-desc">Anonymous Firebase session. Full reading experience available. Library stored by UID.</div>
+                </div>
+                <div class="step">
+                    <div class="step-icon">🔗</div>
+                    <div class="step-name">Upgrade Account</div>
+                    <div class="step-desc">Link Google or email/password to anonymous session. Same UID preserved = library intact.</div>
+                </div>
+                <div class="step">
+                    <div class="step-icon">📚</div>
+                    <div class="step-name">Library Grid</div>
+                    <div class="step-desc">All user books displayed with capability badges: <span class="tag ready">Read</span> <span class="tag ready">Chat</span> <span class="tag pending">Images</span> <span class="tag pending">Audio</span></div>
+                </div>
+                <div class="step">
+                    <div class="step-icon">🗑️</div>
+                    <div class="step-name">Delete Book</div>
+                    <div class="step-desc">Cascades through all subcollections + storage cleanup. Firestore batch delete.</div>
+                </div>
+            </div>
+        </div>
+
+    </div>
+
+    <div style="max-width: 900px; margin: 40px auto 0; text-align: center; color: #64748b; font-size: 12px;">
+        BookLume processes PDFs through an enrichment pipeline → CozyReader with AI chat, definitions, translation, illustrations, and audio
+    </div>
+</body>
+</html>

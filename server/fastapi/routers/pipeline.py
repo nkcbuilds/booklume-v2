@@ -1,6 +1,7 @@
 import json
 import base64
 from fastapi import APIRouter, Depends, HTTPException, Request
+from google.cloud.firestore_v1.base_query import FieldFilter
 from deps import (
     db,
     pipeline_service,
@@ -26,7 +27,9 @@ async def get_book_pipeline(
     jobs = []
     if db:
         for doc in (
-            db.collection("pipeline_jobs").where("book_id", "==", book_id).stream()
+            db.collection("pipeline_jobs")
+            .where(filter=FieldFilter("book_id", "==", book_id))
+            .stream()
         ):
             data = doc.to_dict()
             jobs.append(

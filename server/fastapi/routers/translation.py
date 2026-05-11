@@ -32,6 +32,8 @@ async def translate_book_pages(
             {"translated_pages": translated_count, "status": "translating"}
         )
 
+        failed_pages: list[int] = []
+
         for page_doc in pages:
             page_data = page_doc.to_dict()
             page_number = page_data.get("page_number", 0)
@@ -71,17 +73,34 @@ async def translate_book_pages(
                 print(
                     f"[Translation] Error translating page {page_number}: {page_error}"
                 )
+                failed_pages.append(page_number)
 
-        translation_ref.update(
-            {
-                "status": "completed",
-                "translated_pages": translated_count,
-                "completed_at": datetime.now(timezone.utc),
-            }
-        )
-        print(
-            f"[Translation] Book {book_id} fully translated to {target_lang} ({translated_count} pages)"
-        )
+        if failed_pages:
+            translation_ref.update(
+                {
+                    "status": "error",
+                    "translated_pages": translated_count,
+                    "completed_at": datetime.now(timezone.utc),
+                    "error": f"Failed to translate {len(failed_pages)} page(s)",
+                    "failed_pages": failed_pages,
+                }
+            )
+            print(
+                f"[Translation] Book {book_id} translation finished with errors: {len(failed_pages)} page(s) failed"
+            )
+        else:
+            translation_ref.update(
+                {
+                    "status": "completed",
+                    "translated_pages": translated_count,
+                    "completed_at": datetime.now(timezone.utc),
+                    "error": None,
+                    "failed_pages": [],
+                }
+            )
+            print(
+                f"[Translation] Book {book_id} fully translated to {target_lang} ({translated_count} pages)"
+            )
     except Exception as e:
         print(f"[Translation] Error translating book {book_id}: {e}")
         translation_ref.update(

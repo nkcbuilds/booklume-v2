@@ -1,5 +1,6 @@
 import { motion, AnimatePresence } from 'motion/react';
 import { Music, X, Play, Pause, SkipBack, SkipForward, Check } from 'lucide-react';
+import { AuthenticatedImage } from '../AuthenticatedImage';
 
 interface CozyReaderAudioPlayerProps {
   brightness: 'day' | 'night';
@@ -111,7 +112,7 @@ export function CozyReaderAudioPlayer({
 
             <div className="px-6 pb-6 flex-1 flex flex-col">
               <div className="relative w-full aspect-square rounded-2xl overflow-hidden border-4 border-[#52443A] shadow-[8px_8px_0px_0px_rgba(168,162,158,0.3)]">
-                <img
+                <AuthenticatedImage
                   src={coverImage}
                   alt="Book Cover"
                   className="w-full h-full object-cover"

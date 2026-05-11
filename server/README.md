@@ -73,7 +73,8 @@ uvicorn main:app --reload --port 8000
 ## Notes
 
 - The current BookLume client talks directly to the API service for protected book and reader flows.
-- This checkout currently uses in-process pipeline dispatch for local development; there is no `worker.py` entrypoint present here.
+- This checkout currently uses in-process pipeline dispatch for local development; `server/fastapi/worker.py` now exists only as a compatibility ASGI entrypoint.
+- Library listing defaults to client-side sort to avoid hard-failing on missing Firestore composite indexes in dev. To force server-side sorting, set `BOOKS_QUERY_SERVER_SORT=true` and create the recommended composite index (`books`: `user_id` asc + `created_at` desc).
 - `PIPELINE_INLINE_DISPATCH=true` keeps local development usable without Pub/Sub. Production can still use a separate worker/service if that is added back.
 - If auth succeeds locally but browser requests fail, check Firebase authorized domains and FastAPI `CORS_ORIGINS` first.
 - If token verification fails on the server, check that the service-account credentials belong to the same Firebase project as the client web config.

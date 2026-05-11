@@ -119,9 +119,9 @@ export function CozyReaderChat({
                 </div>
               ) : (
                 <>
-                  {debateMessages.map((message) => (
+                  {debateMessages.map((message, index) => (
                     <motion.div
-                      key={message.id || message.messageId || `${message.type}-${message.text.substring(0, 20)}`}
+                      key={message.id || message.messageId || `${message.type}-${message.text.substring(0, 20)}-${index}`}
                       initial={{ opacity: 0, y: 20 }}
                       animate={{ opacity: 1, y: 0 }}
                       transition={{ duration: 0.3 }}

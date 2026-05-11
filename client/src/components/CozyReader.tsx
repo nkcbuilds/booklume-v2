@@ -16,6 +16,7 @@ import { CozyReaderToolbar } from './cozy-reader/CozyReaderToolbar';
 import { CozyReaderNavigation } from './cozy-reader/CozyReaderNavigation';
 import { CozyReaderChat } from './cozy-reader/CozyReaderChat';
 import { CozyReaderAudioPlayer } from './cozy-reader/CozyReaderAudioPlayer';
+import { AuthenticatedImage } from './AuthenticatedImage';
 
 interface CozyReaderProps {
   onBack: () => void;
@@ -69,7 +70,7 @@ Emma's breath caught. "You knew my grandmother?"
 export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle }: CozyReaderProps) {
   const { isAnonymous } = useAuth();
   // Backend hooks
-  const { pages: streamedPages, isStreaming, error: streamError, startStream, status: pipelineStatus } = useBookStream();
+  const { pages: streamedPages, isStreaming, error: streamError, startStream, retryStream, status: pipelineStatus } = useBookStream();
   const { messages: debateMessages, isLoading: isDebateLoading, streamingText, sendMessage, clearMessages, activeBadge } = useDebate();
   const {
     isDefinitionLoading,
@@ -97,14 +98,29 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
     stopPlayback,
   } = useAudiobook();
 
-  // Text selection state for Smart Dictionary
+  // ── All useState declarations ── (must come before any useEffect/useCallback)
   const [selectedWord, setSelectedWord] = useState<string | null>(null);
   const [selectedSentence, setSelectedSentence] = useState<string | null>(null);
   const [selectionPosition, setSelectionPosition] = useState<{ x: number; y: number; top: number } | null>(null);
+  const [fontSize, setFontSize] = useState(15);
+  const [currentSpread, setCurrentSpread] = useState(0);
+  const [pageDirection, setPageDirection] = useState(0);
+  const [brightness, setBrightness] = useState<'day' | 'night'>('day');
+  const [showLanguageMenu, setShowLanguageMenu] = useState(false);
+  const [selectedLanguage, setSelectedLanguage] = useState('English');
+  const [selectedLanguageCode, setSelectedLanguageCode] = useState('en');
+  const [showDictionary, setShowDictionary] = useState(false);
+  const [showFullDictionary, setShowFullDictionary] = useState(false);
+  const [showContextSection, setShowContextSection] = useState(false);
+  const [debateModeOpen, setDebateModeOpen] = useState(false);
+  const [inputMessage, setInputMessage] = useState('');
+  const [playerOpen, setPlayerOpen] = useState(false);
+  const [showSpeedMenu, setShowSpeedMenu] = useState(false);
+  const [showChapterList, setShowChapterList] = useState(false);
 
-  // Determine if we're in "real book" mode or demo mode
+  // ── Derived / computed values ──
   const isRealBookMode = Boolean(bookId);
-  const isLoadingBook = isRealBookMode && streamedPages.length === 0 && !(pipelineStatus?.reader_ready) && isStreaming;
+  const isLoadingBook = isRealBookMode && streamedPages.length === 0 && !streamError;
   const chatReady = !bookId
     || pipelineStatus?.capabilities?.chat === 'ready'
     || Boolean(pipelineStatus?.feature_state?.chat_ready)
@@ -155,22 +171,34 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
     }));
   }, [isRealBookMode, streamedPages, currentLanguage, translatedPages]);
 
-  // Font size state (needed before usePageFlow)
-  const [fontSize, setFontSize] = useState(15);
-
-  // Current spread index (we view 2 pages at a time)
-  const [currentSpread, setCurrentSpread] = useState(0);
-  const [pageDirection, setPageDirection] = useState(0);
-
-  // Page flow hook - handles content flowing across page spreads
+  // Page flow hook
   const { spreads, totalSpreads, totalRenderedPages } = usePageFlow(pagesWithTranslations, fontSize);
+
+  // Current spread data (must be before callbacks that use currentReaderPosition)
+  const currentSpreadData = spreads[currentSpread] || { spreadIndex: 0, leftPage: null, rightPage: null };
+  const leftPage = currentSpreadData.leftPage;
+  const rightPage = currentSpreadData.rightPage;
+
+  const currentReaderPosition = useMemo(() => {
+    const page = rightPage?.pdfPageRef || leftPage?.pdfPageRef || streamedPages[0]?.pageNumber || 1;
+    const sourcePage = pagesWithTranslations.find((item) => item.pageNumber === page);
+    return {
+      page,
+      chapter_id: sourcePage?.chapterId || null,
+    };
+  }, [leftPage, rightPage, streamedPages, pagesWithTranslations]);
+
+  // For TTS, combine both pages
+  const currentSpreadContent = [leftPage?.content, rightPage?.content].filter(Boolean).join('\n\n');
+
+  // ── useEffect hooks ── (all state they depend on is now declared above)
 
   // Start streaming when bookId is provided
   useEffect(() => {
     if (bookId) {
       startStream(bookId);
     }
-  }, [bookId]);
+  }, [bookId, startStream]);
 
   useEffect(() => {
     if (bookId && playerOpen) {
@@ -189,21 +217,6 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
 
     return () => window.clearInterval(interval);
   }, [bookId, playerOpen, loadManifest]);
-
-  const [brightness, setBrightness] = useState<'day' | 'night'>('day');
-  // Note: fontSize is now defined earlier for usePageFlow
-  const [showLanguageMenu, setShowLanguageMenu] = useState(false);
-  const [selectedLanguage, setSelectedLanguage] = useState('English');
-  const [selectedLanguageCode, setSelectedLanguageCode] = useState('en'); // Language code for API calls
-  const [showDictionary, setShowDictionary] = useState(false);
-  const [showFullDictionary, setShowFullDictionary] = useState(false); // Step 2: full definition view
-  const [showContextSection, setShowContextSection] = useState(false); // Step 3: story context revealed
-  // Note: currentPage/currentSpread and pageDirection are now defined earlier
-  const [debateModeOpen, setDebateModeOpen] = useState(false);
-  const [inputMessage, setInputMessage] = useState('');
-  const [playerOpen, setPlayerOpen] = useState(false);
-  const [showSpeedMenu, setShowSpeedMenu] = useState(false);
-  const [showChapterList, setShowChapterList] = useState(false);
 
   // Find first image for cover - use first available image from pages or fallback to placeholder
   const coverImage = useMemo(() => {
@@ -300,7 +313,7 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
   }, [currentSpread, totalSpreads]);
 
   // Handle sending debate message - uses real backend
-  const handleSendMessage = () => {
+  const handleSendMessage = useCallback(() => {
     if (!inputMessage.trim() || isDebateLoading || !chatReady) return;
 
     if (bookId) {
@@ -310,18 +323,23 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
       setInputMessage('');
     }
     setInputMessage('');
-  };
+  }, [inputMessage, isDebateLoading, chatReady, bookId, sendMessage, currentReaderPosition]);
 
   // Ref to the book content area for selection detection
   const bookContentRef = useRef<HTMLDivElement>(null);
   // Ref to ignore clicks for a short duration (fix for button replacement issue)
   const ignoreClickRef = useRef(false);
+  const selectionTimeoutRef = useRef<number | null>(null);
+  const clickTimeoutRef = useRef<number | null>(null);
 
   // Handle text selection using document-level event listener (more reliable with ReactMarkdown)
   useEffect(() => {
     const handleMouseUp = (e: MouseEvent) => {
       // Small delay to ensure selection is complete
-      setTimeout(() => {
+      if (selectionTimeoutRef.current) {
+        window.clearTimeout(selectionTimeoutRef.current);
+      }
+      selectionTimeoutRef.current = window.setTimeout(() => {
         const selection = window.getSelection();
 
         if (!selection || selection.isCollapsed) {
@@ -365,7 +383,13 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
     };
 
     document.addEventListener('mouseup', handleMouseUp);
-    return () => document.removeEventListener('mouseup', handleMouseUp);
+    return () => {
+      document.removeEventListener('mouseup', handleMouseUp);
+      if (selectionTimeoutRef.current) {
+        window.clearTimeout(selectionTimeoutRef.current);
+        selectionTimeoutRef.current = null;
+      }
+    };
   }, []);
 
   // Manual clear selection handler for the close button
@@ -413,11 +437,20 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
 
     // Use a slight delay to avoid conflicts with selection
     const handleClickDelayed = (e: MouseEvent) => {
-      setTimeout(() => handleClick(e), 100);
+      if (clickTimeoutRef.current) {
+        window.clearTimeout(clickTimeoutRef.current);
+      }
+      clickTimeoutRef.current = window.setTimeout(() => handleClick(e), 100);
     };
 
     document.addEventListener('click', handleClickDelayed);
-    return () => document.removeEventListener('click', handleClickDelayed);
+    return () => {
+      document.removeEventListener('click', handleClickDelayed);
+      if (clickTimeoutRef.current) {
+        window.clearTimeout(clickTimeoutRef.current);
+        clickTimeoutRef.current = null;
+      }
+    };
   }, [showDictionary, clearDefinition]);
 
   // Handle "See Meaning" button click - fetches basic definition and shows full popover
@@ -466,22 +499,8 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
     togglePlayback();
   }, [audioReady, bookId, currentReaderPosition.page, isPaused, isPlaying, startPlayback, togglePlayback]);
 
-  // Get current spread data
-  const currentSpreadData = spreads[currentSpread] || { spreadIndex: 0, leftPage: null, rightPage: null };
-  const leftPage = currentSpreadData.leftPage;
-  const rightPage = currentSpreadData.rightPage;
-
-  const currentReaderPosition = useMemo(() => {
-    const page = rightPage?.pdfPageRef || leftPage?.pdfPageRef || streamedPages[0]?.pageNumber || 1;
-    const sourcePage = pagesWithTranslations.find((item) => item.pageNumber === page);
-    return {
-      page,
-      chapter_id: sourcePage?.chapterId || null,
-    };
-  }, [leftPage, rightPage, streamedPages, pagesWithTranslations]);
-
-  // For TTS, combine both pages
-  const currentSpreadContent = [leftPage?.content, rightPage?.content].filter(Boolean).join('\n\n');
+  // (currentSpreadData, leftPage, rightPage, currentReaderPosition, currentSpreadContent
+  //  are now declared earlier, before the callbacks that reference them)
 
   const renderReaderMarkdown = (content: string) => (
     <ReactMarkdown
@@ -577,7 +596,7 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
         className="relative border-3 border-[#18181B] rounded-lg overflow-hidden shadow-[4px_4px_0px_0px_rgba(0,0,0,0.2)]"
         style={{ maxWidth: '100%' }}
       >
-        <img
+        <AuthenticatedImage
           src={image.imageUrl}
           alt="Illustration"
           className={`w-full h-auto ${isHeroImage ? 'max-h-[26rem]' : 'max-h-64'} object-cover`}
@@ -745,13 +764,33 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
                       exit={{ opacity: 0 }}
                       className="relative h-full p-12 pl-16 flex flex-col items-center justify-center"
                     >
-                      <Sparkles className={`w-12 h-12 mb-4 ${brightness === 'day' ? 'text-[#71717A]' : 'text-[#A8A29E]'}`} />
-                      <h2 className={`text-xl font-semibold mb-2 ${brightness === 'day' ? 'text-[#52525B]' : 'text-[#E7E5E4]'}`}>
-                        Preparing your reading experience...
-                      </h2>
-                      <p className={`text-sm ${brightness === 'day' ? 'text-[#71717A]' : 'text-[#78716C]'}`}>
-                        Content will appear shortly
-                      </p>
+                      {streamError ? (
+                        <>
+                          <X className={`w-12 h-12 mb-4 ${brightness === 'day' ? 'text-red-400' : 'text-red-500'}`} />
+                          <h2 className={`text-xl font-semibold mb-2 ${brightness === 'day' ? 'text-[#52525B]' : 'text-[#E7E5E4]'}`}>
+                            Failed to load book
+                          </h2>
+                          <p className={`text-sm mb-4 text-center ${brightness === 'day' ? 'text-[#71717A]' : 'text-[#78716C]'}`}>
+                            {streamError}
+                          </p>
+                          <button
+                            onClick={retryStream}
+                            className="px-5 py-2 bg-[#FDE047] border-3 border-[#18181B] rounded-lg font-bold text-[#18181B] hover:translate-x-[1px] hover:translate-y-[1px] shadow-[3px_3px_0px_0px_#18181B] transition-all duration-200"
+                          >
+                            Retry
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <Sparkles className={`w-12 h-12 mb-4 ${brightness === 'day' ? 'text-[#71717A]' : 'text-[#A8A29E]'}`} />
+                          <h2 className={`text-xl font-semibold mb-2 ${brightness === 'day' ? 'text-[#52525B]' : 'text-[#E7E5E4]'}`}>
+                            Preparing your reading experience...
+                          </h2>
+                          <p className={`text-sm ${brightness === 'day' ? 'text-[#71717A]' : 'text-[#78716C]'}`}>
+                            Content will appear shortly
+                          </p>
+                        </>
+                      )}
                     </motion.div>
                   ) : (
                     <motion.div

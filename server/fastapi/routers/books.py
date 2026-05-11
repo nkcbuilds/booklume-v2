@@ -1,8 +1,10 @@
 import json
+import os
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from firebase_admin import firestore
+from google.cloud.firestore_v1.base_query import FieldFilter
 from cachetools import TTLCache
 from deps import (
     db,
@@ -29,43 +31,55 @@ async def list_books(token: dict = Depends(verify_firebase_token)):
 
     user_id = token.get("uid")
 
-    try:
-        print("[DEBUG] Fetching books for user with server-side sort")
-        books_ref = (
-            db.collection("books")
-            .where("user_id", "==", user_id)
-            .order_by("created_at", direction=firestore.Query.DESCENDING)
+    def get_created_at(d):
+        val = d.to_dict().get("created_at")
+        if not val:
+            return datetime.min.replace(tzinfo=timezone.utc)
+
+        if isinstance(val, str):
+            try:
+                val = datetime.fromisoformat(val.replace("Z", "+00:00"))
+            except ValueError:
+                return datetime.min.replace(tzinfo=timezone.utc)
+        elif isinstance(val, (int, float)):
+            try:
+                timestamp = val / 1000 if val > 1e11 else val
+                val = datetime.fromtimestamp(timestamp, tz=timezone.utc)
+            except (ValueError, OSError, OverflowError):
+                return datetime.min.replace(tzinfo=timezone.utc)
+        elif not isinstance(val, datetime):
+            return datetime.min.replace(tzinfo=timezone.utc)
+
+        if getattr(val, "tzinfo", None) is None:
+            return val.replace(tzinfo=timezone.utc)
+        return val
+
+    use_server_side_sort = os.getenv(
+        "BOOKS_QUERY_SERVER_SORT", "false"
+    ).strip().lower() not in {"", "0", "false", "no"}
+
+    if use_server_side_sort:
+        try:
+            print("[DEBUG] Fetching books for user with server-side sort")
+            books_ref = (
+                db.collection("books")
+                .where(filter=FieldFilter("user_id", "==", user_id))
+                .order_by("created_at", direction=firestore.Query.DESCENDING)
+            )
+            docs = list(books_ref.stream())
+        except Exception as e:
+            print(f"[WARNING] Firestore validation failed (likely missing index): {e}")
+            print("[INFO] Falling back to client-side sorting")
+            books_ref = db.collection("books").where(
+                filter=FieldFilter("user_id", "==", user_id)
+            )
+            docs = list(books_ref.stream())
+            docs.sort(key=get_created_at, reverse=True)
+    else:
+        books_ref = db.collection("books").where(
+            filter=FieldFilter("user_id", "==", user_id)
         )
         docs = list(books_ref.stream())
-    except Exception as e:
-        print(f"[WARNING] Firestore validation failed (likely missing index): {e}")
-        print("[INFO] Falling back to client-side sorting")
-        books_ref = db.collection("books").where("user_id", "==", user_id)
-        docs = list(books_ref.stream())
-
-        def get_created_at(d):
-            val = d.to_dict().get("created_at")
-            if not val:
-                return datetime.min.replace(tzinfo=timezone.utc)
-
-            if isinstance(val, str):
-                try:
-                    val = datetime.fromisoformat(val.replace("Z", "+00:00"))
-                except ValueError:
-                    return datetime.min.replace(tzinfo=timezone.utc)
-            elif isinstance(val, (int, float)):
-                try:
-                    timestamp = val / 1000 if val > 1e11 else val
-                    val = datetime.fromtimestamp(timestamp, tz=timezone.utc)
-                except (ValueError, OSError, OverflowError):
-                    return datetime.min.replace(tzinfo=timezone.utc)
-            elif not isinstance(val, datetime):
-                return datetime.min.replace(tzinfo=timezone.utc)
-
-            if getattr(val, "tzinfo", None) is None:
-                return val.replace(tzinfo=timezone.utc)
-            return val
-
         docs.sort(key=get_created_at, reverse=True)
 
     books = []
@@ -76,7 +90,20 @@ async def list_books(token: dict = Depends(verify_firebase_token)):
             data.get("lifecycle_status"),
             data.get("status"),
         )
-        capabilities = derive_capabilities(data, lifecycle_status)
+        audio_count = 0
+        if not data.get("capabilities"):
+            audio_count = sum(
+                1
+                for _ in db.collection("books")
+                .document(doc.id)
+                .collection("audio_segments")
+                .stream()
+            )
+        capabilities = derive_capabilities(
+            data,
+            lifecycle_status,
+            audio_count=audio_count,
+        )
         feature_state = derive_feature_state(data, capabilities)
         reader_ready = bool(
             data.get("reader_ready") or feature_state.get("reader_ready")
@@ -145,13 +172,21 @@ async def delete_book(book_id: str, token: dict = Depends(verify_firebase_token)
         "translations",
     ]:
         for doc in book_ref.collection(collection_name).stream():
+            if collection_name == "translations":
+                for translated_page in doc.reference.collection("pages").stream():
+                    batch.delete(translated_page.reference)
+                    operations += 1
+                    if operations >= 450:
+                        _commit_batch()
             batch.delete(doc.reference)
             operations += 1
             if operations >= 450:
                 _commit_batch()
 
     for job_doc in (
-        db.collection("pipeline_jobs").where("book_id", "==", book_id).stream()
+        db.collection("pipeline_jobs")
+        .where(filter=FieldFilter("book_id", "==", book_id))
+        .stream()
     ):
         job_data = job_doc.to_dict()
         if job_data.get("status") in ("pending", "running"):
@@ -293,6 +328,7 @@ async def get_book_pages(book_id: str, token: dict = Depends(verify_firebase_tok
         refreshed,
         lifecycle_status,
         image_count=len(image_assets),
+        audio_count=sum(1 for _ in book_ref.collection("audio_segments").stream()),
     )
     feature_state = derive_feature_state(refreshed, capabilities)
     reader_ready = bool(
@@ -508,6 +544,7 @@ async def get_book(book_id: str, token: dict = Depends(verify_firebase_token)):
                 book_data.get("lifecycle_status"),
                 book_data.get("status"),
             ),
+            audio_count=sum(1 for _ in book_ref.collection("audio_segments").stream()),
         ),
         "pages": pages,
     }

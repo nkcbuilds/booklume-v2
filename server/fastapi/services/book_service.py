@@ -11,11 +11,19 @@ import asyncio
 from typing import Optional, AsyncGenerator, List
 from dataclasses import dataclass, field
 
-import vertexai
 from vertexai.preview.vision_models import ImageGenerationModel
 
 from google import genai
 from google.genai import types
+from .vertex_runtime import ensure_vertex_initialized
+
+
+def _safe_log(message: str) -> None:
+    try:
+        print(message)
+    except UnicodeEncodeError:
+        print(message.encode("ascii", "replace").decode("ascii"))
+
 
 # Initialize Vertex AI
 PROJECT_ID = os.getenv("GCP_PROJECT_ID")
@@ -30,7 +38,7 @@ if not PROJECT_ID:
     print("Warning: GCP_PROJECT_ID not set. Vertex AI calls may fail.")
 else:
     # Initialize Vertex AI with us-central1 for Imagen
-    vertexai.init(project=PROJECT_ID, location=IMAGEN_LOCATION)
+    ensure_vertex_initialized(IMAGEN_LOCATION)
 
 # Initialize the Gen AI client for Gemini with 'global' region
 try:
@@ -94,7 +102,7 @@ class BookService:
             Base64-encoded image or None if generation fails
         """
         try:
-            print(f"[BOOK_SERVICE] Generating image with prompt: {prompt[:50]}...")
+            _safe_log(f"[BOOK_SERVICE] Generating image with prompt: {prompt[:50]}...")
 
             model = self._get_imagen_model()
 
@@ -127,14 +135,14 @@ No text or words in the image."""
                     pil_image.save(buffered, format="PNG")
                     img_str = base64.b64encode(buffered.getvalue()).decode("utf-8")
 
-                    print(f"[BOOK_SERVICE] ✅ Image generated successfully")
+                    _safe_log("[BOOK_SERVICE] Image generated successfully")
                     return img_str
 
-            print(f"[BOOK_SERVICE] ⚠️ No image generated")
+            _safe_log("[BOOK_SERVICE] No image generated")
             return None
 
         except Exception as e:
-            print(f"[BOOK_SERVICE] ❌ Image generation failed: {e}")
+            _safe_log(f"[BOOK_SERVICE] Image generation failed: {e}")
             return None
 
     async def _generate_image_async(
@@ -205,8 +213,8 @@ No text or words in the image."""
         Yields:
             Dict chunks with content or image status
         """
-        print(f"[BOOK_SERVICE] Starting to process book: {book_title}")
-        print(f"[BOOK_SERVICE] PDF size: {len(pdf_content)} bytes")
+        _safe_log(f"[BOOK_SERVICE] Starting to process book: {book_title}")
+        _safe_log(f"[BOOK_SERVICE] PDF size: {len(pdf_content)} bytes")
 
         # Phase 1: Analyze book and extract content with image scene markers
         analysis_prompt = """You are a book content processor. Analyze this PDF and extract the content in a structured format.
@@ -259,11 +267,11 @@ Do NOT truncate content. Process the ENTIRE document."""
             pages = book_data.get("pages", [])
             total_pages = book_data.get("total_pages", len(pages))
 
-            print(f"[BOOK_SERVICE] Extracted {len(pages)} pages from PDF")
+            _safe_log(f"[BOOK_SERVICE] Extracted {len(pages)} pages from PDF")
 
             # Collect pages with visual scenes
             visual_pages = [p for p in pages if p.get("has_visual_scene", False)]
-            print(f"[BOOK_SERVICE] Found {len(visual_pages)} visual scenes")
+            _safe_log(f"[BOOK_SERVICE] Found {len(visual_pages)} visual scenes")
 
             # Limit to max 6 images for 20 pages ratio
             max_images = max(1, min(6, total_pages // 3))
@@ -273,7 +281,7 @@ Do NOT truncate content. Process the ENTIRE document."""
                 visual_pages = [visual_pages[int(i * step)] for i in range(max_images)]
 
             visual_page_numbers = {p.get("page_number") for p in visual_pages}
-            print(
+            _safe_log(
                 f"[BOOK_SERVICE] Selected {len(visual_page_numbers)} pages for images: {visual_page_numbers}"
             )
 
@@ -307,7 +315,7 @@ Do NOT truncate content. Process the ENTIRE document."""
                         }
 
                         # Start image generation
-                        print(
+                        _safe_log(
                             f"[BOOK_SERVICE] Starting image generation for page {page_num}"
                         )
                         image_b64 = await self._generate_image_async(scene_desc)
@@ -328,10 +336,10 @@ Do NOT truncate content. Process the ENTIRE document."""
                 "total_pages": total_pages,
                 "total_chunks": chunk_index,
             }
-            print(f"[BOOK_SERVICE] ✅ Book processing complete")
+            _safe_log("[BOOK_SERVICE] Book processing complete")
 
         except Exception as e:
-            print(f"[BOOK_SERVICE] ❌ Error processing book: {e}")
+            _safe_log(f"[BOOK_SERVICE] Error processing book: {e}")
             import traceback
 
             traceback.print_exc()

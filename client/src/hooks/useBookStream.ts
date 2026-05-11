@@ -93,6 +93,7 @@ export interface UseBookStreamReturn {
     status: BookPipelineStatus | null;
     startStream: (bookId: string) => Promise<void>;
     stopStream: () => void;
+    retryStream: () => void;
 }
 
 function buildBookContent(pages: BookPage[]): BookContent {
@@ -166,6 +167,9 @@ export function useBookStream(): UseBookStreamReturn {
     const pollTimeoutRef = useRef<number | null>(null);
     const stoppedRef = useRef(false);
     const runIdRef = useRef(0);
+    const errorCountRef = useRef(0);
+    const lastBookIdRef = useRef<string | null>(null);
+    const MAX_RETRIES = 10;
 
     const stopStream = useCallback(() => {
         stoppedRef.current = true;
@@ -179,6 +183,8 @@ export function useBookStream(): UseBookStreamReturn {
     const startStream = useCallback(async (bookId: string) => {
         stopStream();
         stoppedRef.current = false;
+        errorCountRef.current = 0;
+        lastBookIdRef.current = bookId;
         const thisRunId = ++runIdRef.current;
         setIsStreaming(true);
         setError(null);
@@ -198,6 +204,10 @@ export function useBookStream(): UseBookStreamReturn {
                     apiGet<any>(`/api/books/${bookId}/status`),
                     apiGet<{ pages: any[] }>(`/api/books/${bookId}/pages`),
                 ]);
+
+                // Success — reset error counter
+                errorCountRef.current = 0;
+                setError(null);
 
                 const normalizedPages = normalizePages(pageData.pages || []);
                 setPages(normalizedPages);
@@ -240,7 +250,11 @@ export function useBookStream(): UseBookStreamReturn {
                     : Math.max(visibleProgress, phaseProgress);
                 setProgress(nextProgress);
 
-                const shouldContinue = !['complete', 'failed', 'error'].includes(lifecycleStatus);
+                // Keep polling if book processing is still in progress,
+                // OR if status is complete but we have no pages yet (race condition)
+                const processingDone = ['complete', 'failed', 'error'].includes(lifecycleStatus);
+                const hasPages = normalizedPages.length > 0;
+                const shouldContinue = !processingDone || (!hasPages && lifecycleStatus === 'complete');
                 setIsStreaming(shouldContinue);
 
                 if (shouldContinue && !stoppedRef.current) {
@@ -253,14 +267,30 @@ export function useBookStream(): UseBookStreamReturn {
                     setIsStreaming(false);
                     return;
                 }
-                const message = err instanceof Error ? err.message : 'Failed to load book';
-                setError(message);
-                setIsStreaming(false);
+
+                errorCountRef.current += 1;
+
+                if (errorCountRef.current < MAX_RETRIES && !stoppedRef.current) {
+                    // Retry with backoff: 2s, 3s, 4s, 5s, 5s...
+                    const delay = Math.min(2000 + errorCountRef.current * 1000, 5000);
+                    console.warn(`[useBookStream] Poll error (attempt ${errorCountRef.current}/${MAX_RETRIES}), retrying in ${delay}ms`, err);
+                    pollTimeoutRef.current = window.setTimeout(fetchArtifacts, delay);
+                } else {
+                    const message = err instanceof Error ? err.message : 'Failed to load book';
+                    setError(message);
+                    setIsStreaming(false);
+                }
             }
         };
 
         await fetchArtifacts();
     }, [stopStream]);
+
+    const retryStream = useCallback(() => {
+        if (lastBookIdRef.current) {
+            startStream(lastBookIdRef.current);
+        }
+    }, [startStream]);
 
     return {
         pages,
@@ -273,5 +303,6 @@ export function useBookStream(): UseBookStreamReturn {
         status,
         startStream,
         stopStream,
+        retryStream,
     };
 }

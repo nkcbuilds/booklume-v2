@@ -8,6 +8,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import logging
 import os
 import re
 from collections import Counter
@@ -18,6 +19,7 @@ from typing import Any, Optional
 import fitz
 from google.cloud import pubsub_v1
 from google.cloud import firestore as g_firestore
+from google.cloud.firestore_v1.base_query import FieldFilter
 from google.genai import types
 
 from .book_service import GEMINI_LOCATION, book_service, gemini_client
@@ -102,6 +104,7 @@ IMAGE_LAYOUT_HERO = "hero"
 IMAGE_MAX_PER_BOOK = 5
 IMAGE_QUOTA_PER_MINUTE = 5
 IMAGE_RATE_LIMIT_COLLECTION = "pipeline_rate_limits"
+LOGGER = logging.getLogger(__name__)
 
 
 def slugify(value: str) -> str:
@@ -333,12 +336,10 @@ class CanonicalBookPipeline:
         except Exception as e:
             # If the document does not exist, update will fail.
             # This acts as consistency protection against recreating a deleted book.
-            import logging
-
-            logging.warning(
+            LOGGER.warning(
                 "Tombstone protection: failed to update book %s (likely deleted)",
                 book_id,
-                exc_info=e,
+                exc_info=True,
             )
 
     def _set_phase_state(
@@ -531,7 +532,11 @@ class CanonicalBookPipeline:
 
     def list_active_jobs(self, book_id: str) -> list[dict[str, Any]]:
         jobs = []
-        query = self._job_collection().where("book_id", "==", book_id).stream()
+        query = (
+            self._job_collection()
+            .where(filter=FieldFilter("book_id", "==", book_id))
+            .stream()
+        )
         for doc in query:
             data = doc.to_dict()
             if data.get("status") not in {"pending", "running"}:
@@ -1571,6 +1576,9 @@ class CanonicalBookPipeline:
                 )
                 asset["status"] = "generated"
                 asset["image_url"] = self.get_runtime_url(book_id, relative_path)
+            else:
+                asset["status"] = "error"
+                asset["error"] = "Image generation returned an empty result"
         except Exception as exc:
             asset["status"] = "error"
             asset["error"] = str(exc)
@@ -1832,7 +1840,7 @@ class CanonicalBookPipeline:
                 }
             )
         except Exception as e:
-            process_logger.error(
+            LOGGER.error(
                 f"Failed to update audio invalidation fields for book {book_id}: {e}",
                 exc_info=True,
             )
@@ -2252,7 +2260,11 @@ class CanonicalBookPipeline:
         book_ref.collection("image_assets").document(asset["asset_id"]).set(
             asset, merge=True
         )
-        self._refresh_image_progress(job["book_id"], book_ref.get().to_dict())
+        refreshed_book_data = book_ref.get().to_dict()
+        self._refresh_image_progress(job["book_id"], refreshed_book_data)
+        if asset.get("status") != "generated":
+            error_message = asset.get("error") or "Image generation failed"
+            raise RuntimeError(error_message)
 
     async def _run_audio_job(
         self,
@@ -2306,6 +2318,8 @@ class CanonicalBookPipeline:
             for page in pages
         }
         plan = book_data.get("audio_plan") or self._build_audio_plan(pages, chapters)
+        if not plan:
+            return
         target_segment = (
             plan[0]
             if starter_only
