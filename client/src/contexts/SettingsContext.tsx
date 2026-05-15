@@ -1,5 +1,23 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 
+let sharedAudioContext: AudioContext | null = null;
+
+function getAudioContext(): AudioContext | null {
+  try {
+    if (sharedAudioContext) {
+      return sharedAudioContext;
+    }
+    const Ctx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!Ctx) {
+      return null;
+    }
+    sharedAudioContext = new Ctx();
+    return sharedAudioContext;
+  } catch {
+    return null;
+  }
+}
+
 interface SettingsContextType {
   darkMode: boolean;
   soundEffects: boolean;
@@ -72,7 +90,13 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
   const playSound = (soundType: 'click' | 'toggle' | 'success' | 'page-turn') => {
     if (!soundEffects) return;
 
-    const audioContext = new (window.AudioContext || (window as any).webkitAudioContext)();
+    const audioContext = getAudioContext();
+    if (!audioContext) return;
+
+    if (audioContext.state === 'suspended') {
+      void audioContext.resume();
+    }
+
     const oscillator = audioContext.createOscillator();
     const gainNode = audioContext.createGain();
 

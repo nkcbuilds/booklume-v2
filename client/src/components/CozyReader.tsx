@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
-import { ArrowLeft, BookOpen, Sparkles, Sun, Moon, Languages, ZoomIn, ZoomOut, Check, ChevronLeft, ChevronRight, MessageCircle, Send, X, Volume2, VolumeX, Pause, Play, Music, SkipBack, SkipForward, Loader2, ImageIcon } from 'lucide-react';
+import { BookOpen, Sparkles, X, Loader2 } from 'lucide-react';
 import { useBookStream, BookPage } from '../hooks/useBookStream';
 import { usePageFlow, RenderedPage } from '../hooks/usePageFlow';
 import { useDebate } from '../hooks/useDebate';
@@ -11,6 +11,12 @@ import { useAudiobook } from '../hooks/useAudiobook';
 import { useAuth } from '../contexts/AuthContext';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+
+import { CozyReaderToolbar } from './cozy-reader/CozyReaderToolbar';
+import { CozyReaderNavigation } from './cozy-reader/CozyReaderNavigation';
+import { CozyReaderChat } from './cozy-reader/CozyReaderChat';
+import { CozyReaderAudioPlayer } from './cozy-reader/CozyReaderAudioPlayer';
+import { AuthenticatedImage } from './AuthenticatedImage';
 
 interface CozyReaderProps {
   onBack: () => void;
@@ -64,7 +70,7 @@ Emma's breath caught. "You knew my grandmother?"
 export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle }: CozyReaderProps) {
   const { isAnonymous } = useAuth();
   // Backend hooks
-  const { pages: streamedPages, isStreaming, error: streamError, startStream, status: pipelineStatus } = useBookStream();
+  const { pages: streamedPages, isStreaming, error: streamError, startStream, retryStream, status: pipelineStatus } = useBookStream();
   const { messages: debateMessages, isLoading: isDebateLoading, streamingText, sendMessage, clearMessages, activeBadge } = useDebate();
   const {
     isDefinitionLoading,
@@ -92,14 +98,29 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
     stopPlayback,
   } = useAudiobook();
 
-  // Text selection state for Smart Dictionary
+  // ── All useState declarations ── (must come before any useEffect/useCallback)
   const [selectedWord, setSelectedWord] = useState<string | null>(null);
   const [selectedSentence, setSelectedSentence] = useState<string | null>(null);
   const [selectionPosition, setSelectionPosition] = useState<{ x: number; y: number; top: number } | null>(null);
+  const [fontSize, setFontSize] = useState(15);
+  const [currentSpread, setCurrentSpread] = useState(0);
+  const [pageDirection, setPageDirection] = useState(0);
+  const [brightness, setBrightness] = useState<'day' | 'night'>('day');
+  const [showLanguageMenu, setShowLanguageMenu] = useState(false);
+  const [selectedLanguage, setSelectedLanguage] = useState('English');
+  const [selectedLanguageCode, setSelectedLanguageCode] = useState('en');
+  const [showDictionary, setShowDictionary] = useState(false);
+  const [showFullDictionary, setShowFullDictionary] = useState(false);
+  const [showContextSection, setShowContextSection] = useState(false);
+  const [debateModeOpen, setDebateModeOpen] = useState(false);
+  const [inputMessage, setInputMessage] = useState('');
+  const [playerOpen, setPlayerOpen] = useState(false);
+  const [showSpeedMenu, setShowSpeedMenu] = useState(false);
+  const [showChapterList, setShowChapterList] = useState(false);
 
-  // Determine if we're in "real book" mode or demo mode
+  // ── Derived / computed values ──
   const isRealBookMode = Boolean(bookId);
-  const isLoadingBook = isRealBookMode && streamedPages.length === 0 && !(pipelineStatus?.reader_ready) && isStreaming;
+  const isLoadingBook = isRealBookMode && streamedPages.length === 0 && !streamError;
   const chatReady = !bookId
     || pipelineStatus?.capabilities?.chat === 'ready'
     || Boolean(pipelineStatus?.feature_state?.chat_ready)
@@ -150,22 +171,41 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
     }));
   }, [isRealBookMode, streamedPages, currentLanguage, translatedPages]);
 
-  // Font size state (needed before usePageFlow)
-  const [fontSize, setFontSize] = useState(15);
-
-  // Current spread index (we view 2 pages at a time)
-  const [currentSpread, setCurrentSpread] = useState(0);
-  const [pageDirection, setPageDirection] = useState(0);
-
-  // Page flow hook - handles content flowing across page spreads
+  // Page flow hook
   const { spreads, totalSpreads, totalRenderedPages } = usePageFlow(pagesWithTranslations, fontSize);
+
+  // Clamp currentSpread when totalSpreads changes to avoid out-of-range index
+  useEffect(() => {
+    if (totalSpreads > 0 && currentSpread >= totalSpreads) {
+      setCurrentSpread(Math.min(currentSpread, Math.max(0, totalSpreads - 1)));
+    }
+  }, [totalSpreads, currentSpread]);
+
+  // Current spread data (must be before callbacks that use currentReaderPosition)
+  const currentSpreadData = spreads[currentSpread] || { spreadIndex: 0, leftPage: null, rightPage: null };
+  const leftPage = currentSpreadData.leftPage;
+  const rightPage = currentSpreadData.rightPage;
+
+  const currentReaderPosition = useMemo(() => {
+    const page = rightPage?.pdfPageRef || leftPage?.pdfPageRef || streamedPages[0]?.pageNumber || 1;
+    const sourcePage = pagesWithTranslations.find((item) => item.pageNumber === page);
+    return {
+      page,
+      chapter_id: sourcePage?.chapterId || null,
+    };
+  }, [leftPage, rightPage, streamedPages, pagesWithTranslations]);
+
+  // For TTS, combine both pages
+  const currentSpreadContent = [leftPage?.content, rightPage?.content].filter(Boolean).join('\n\n');
+
+  // ── useEffect hooks ── (all state they depend on is now declared above)
 
   // Start streaming when bookId is provided
   useEffect(() => {
     if (bookId) {
       startStream(bookId);
     }
-  }, [bookId]);
+  }, [bookId, startStream]);
 
   useEffect(() => {
     if (bookId && playerOpen) {
@@ -184,21 +224,6 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
 
     return () => window.clearInterval(interval);
   }, [bookId, playerOpen, loadManifest]);
-
-  const [brightness, setBrightness] = useState<'day' | 'night'>('day');
-  // Note: fontSize is now defined earlier for usePageFlow
-  const [showLanguageMenu, setShowLanguageMenu] = useState(false);
-  const [selectedLanguage, setSelectedLanguage] = useState('English');
-  const [selectedLanguageCode, setSelectedLanguageCode] = useState('en'); // Language code for API calls
-  const [showDictionary, setShowDictionary] = useState(false);
-  const [showFullDictionary, setShowFullDictionary] = useState(false); // Step 2: full definition view
-  const [showContextSection, setShowContextSection] = useState(false); // Step 3: story context revealed
-  // Note: currentPage/currentSpread and pageDirection are now defined earlier
-  const [debateModeOpen, setDebateModeOpen] = useState(false);
-  const [inputMessage, setInputMessage] = useState('');
-  const [playerOpen, setPlayerOpen] = useState(false);
-  const [showSpeedMenu, setShowSpeedMenu] = useState(false);
-  const [showChapterList, setShowChapterList] = useState(false);
 
   // Find first image for cover - use first available image from pages or fallback to placeholder
   const coverImage = useMemo(() => {
@@ -295,7 +320,7 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
   }, [currentSpread, totalSpreads]);
 
   // Handle sending debate message - uses real backend
-  const handleSendMessage = () => {
+  const handleSendMessage = useCallback(() => {
     if (!inputMessage.trim() || isDebateLoading || !chatReady) return;
 
     if (bookId) {
@@ -305,18 +330,23 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
       setInputMessage('');
     }
     setInputMessage('');
-  };
+  }, [inputMessage, isDebateLoading, chatReady, bookId, sendMessage, currentReaderPosition]);
 
   // Ref to the book content area for selection detection
   const bookContentRef = useRef<HTMLDivElement>(null);
   // Ref to ignore clicks for a short duration (fix for button replacement issue)
   const ignoreClickRef = useRef(false);
+  const selectionTimeoutRef = useRef<number | null>(null);
+  const clickTimeoutRef = useRef<number | null>(null);
 
   // Handle text selection using document-level event listener (more reliable with ReactMarkdown)
   useEffect(() => {
     const handleMouseUp = (e: MouseEvent) => {
       // Small delay to ensure selection is complete
-      setTimeout(() => {
+      if (selectionTimeoutRef.current) {
+        window.clearTimeout(selectionTimeoutRef.current);
+      }
+      selectionTimeoutRef.current = window.setTimeout(() => {
         const selection = window.getSelection();
 
         if (!selection || selection.isCollapsed) {
@@ -360,7 +390,13 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
     };
 
     document.addEventListener('mouseup', handleMouseUp);
-    return () => document.removeEventListener('mouseup', handleMouseUp);
+    return () => {
+      document.removeEventListener('mouseup', handleMouseUp);
+      if (selectionTimeoutRef.current) {
+        window.clearTimeout(selectionTimeoutRef.current);
+        selectionTimeoutRef.current = null;
+      }
+    };
   }, []);
 
   // Manual clear selection handler for the close button
@@ -408,11 +444,20 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
 
     // Use a slight delay to avoid conflicts with selection
     const handleClickDelayed = (e: MouseEvent) => {
-      setTimeout(() => handleClick(e), 100);
+      if (clickTimeoutRef.current) {
+        window.clearTimeout(clickTimeoutRef.current);
+      }
+      clickTimeoutRef.current = window.setTimeout(() => handleClick(e), 100);
     };
 
     document.addEventListener('click', handleClickDelayed);
-    return () => document.removeEventListener('click', handleClickDelayed);
+    return () => {
+      document.removeEventListener('click', handleClickDelayed);
+      if (clickTimeoutRef.current) {
+        window.clearTimeout(clickTimeoutRef.current);
+        clickTimeoutRef.current = null;
+      }
+    };
   }, [showDictionary, clearDefinition]);
 
   // Handle "See Meaning" button click - fetches basic definition and shows full popover
@@ -461,22 +506,8 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
     togglePlayback();
   }, [audioReady, bookId, currentReaderPosition.page, isPaused, isPlaying, startPlayback, togglePlayback]);
 
-  // Get current spread data
-  const currentSpreadData = spreads[currentSpread] || { spreadIndex: 0, leftPage: null, rightPage: null };
-  const leftPage = currentSpreadData.leftPage;
-  const rightPage = currentSpreadData.rightPage;
-
-  const currentReaderPosition = useMemo(() => {
-    const page = rightPage?.pdfPageRef || leftPage?.pdfPageRef || streamedPages[0]?.pageNumber || 1;
-    const sourcePage = pagesWithTranslations.find((item) => item.pageNumber === page);
-    return {
-      page,
-      chapter_id: sourcePage?.chapterId || null,
-    };
-  }, [leftPage, rightPage, streamedPages, pagesWithTranslations]);
-
-  // For TTS, combine both pages
-  const currentSpreadContent = [leftPage?.content, rightPage?.content].filter(Boolean).join('\n\n');
+  // (currentSpreadData, leftPage, rightPage, currentReaderPosition, currentSpreadContent
+  //  are now declared earlier, before the callbacks that reference them)
 
   const renderReaderMarkdown = (content: string) => (
     <ReactMarkdown
@@ -572,7 +603,7 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
         className="relative border-3 border-[#18181B] rounded-lg overflow-hidden shadow-[4px_4px_0px_0px_rgba(0,0,0,0.2)]"
         style={{ maxWidth: '100%' }}
       >
-        <img
+        <AuthenticatedImage
           src={image.imageUrl}
           alt="Illustration"
           className={`w-full h-auto ${isHeroImage ? 'max-h-[26rem]' : 'max-h-64'} object-cover`}
@@ -589,186 +620,24 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
 
   return (
     <div className={`min-h-screen ${brightness === 'day' ? 'bg-[#F5F2E9]' : 'bg-[#2C2416]'} transition-colors duration-500`}>
-      {/* Minimalist Toolbar */}
-      <motion.div
-        initial={{ y: -20, opacity: 0 }}
-        animate={{ y: 0, opacity: 1 }}
-        className={`fixed top-0 left-0 right-0 ${brightness === 'day' ? 'bg-[#F5F2E9]/95' : 'bg-[#2C2416]/95'} backdrop-blur-sm border-b ${brightness === 'day' ? 'border-[#E5E1D8]' : 'border-[#52443A]'} z-10`}
-      >
-        <div className="max-w-[1800px] mx-auto px-8 py-4 flex items-center justify-between">
-          <button
-            onClick={onBack}
-            className={`flex items-center gap-2 px-4 py-2 ${brightness === 'day' ? 'text-[#52525B] hover:text-[#18181B]' : 'text-[#A8A29E] hover:text-white'} transition-colors font-medium rounded-lg ${brightness === 'day' ? 'hover:bg-[#E5E1D8]' : 'hover:bg-[#52443A]'}`}
-          >
-            <ArrowLeft className="w-5 h-5" />
-            Back to Home
-          </button>
-
-          <div className="flex items-center gap-6">
-            {isAnonymous && bookId && (
-              <button
-                onClick={onUpgradeAccount}
-                className="px-4 py-2 rounded-full bg-[#FDE047] border-4 border-[#18181B] text-[#18181B] text-sm font-black shadow-[4px_4px_0px_0px_#18181B] transition-all duration-200 hover:shadow-[6px_6px_0px_0px_#18181B] hover:translate-x-[-2px] hover:translate-y-[-2px]"
-              >
-                Save Library
-              </button>
-            )}
-
-            {/* Reading Controls */}
-            <button
-              onClick={handleZoomOut}
-              disabled={fontSize <= 10}
-              className={`p-2 ${brightness === 'day' ? 'hover:bg-[#E5E1D8]' : 'hover:bg-[#52443A]'} rounded-lg transition-colors disabled:opacity-30 disabled:cursor-not-allowed`}
-            >
-              <ZoomOut className={`w-5 h-5 ${brightness === 'day' ? 'text-[#71717A]' : 'text-[#A8A29E]'}`} />
-            </button>
-
-            {/* Language Translation Button */}
-            <div className="relative">
-              <button
-                onClick={() => setShowLanguageMenu(!showLanguageMenu)}
-                className={`p-2 ${brightness === 'day' ? 'hover:bg-[#E5E1D8]' : 'hover:bg-[#52443A]'} rounded-lg transition-colors ${showLanguageMenu && !isTranslating ? 'bg-[#FDE047]' : ''}`}
-              >
-                {isTranslating ? (
-                  <div className="relative w-5 h-5">
-                    {/* Spinning circular progress indicator */}
-                    <svg
-                      className="w-5 h-5"
-                      viewBox="0 0 24 24"
-                      style={{
-                        animation: 'spin 1s linear infinite',
-                      }}
-                    >
-                      <style>
-                        {`@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}
-                      </style>
-                      {/* Background circle */}
-                      <circle
-                        cx="12"
-                        cy="12"
-                        r="10"
-                        stroke={brightness === 'day' ? '#D4D4D8' : '#52443A'}
-                        strokeWidth="2.5"
-                        fill="none"
-                      />
-                      {/* Spinning arc - Purple for visibility */}
-                      <circle
-                        cx="12"
-                        cy="12"
-                        r="10"
-                        stroke="#A855F7"
-                        strokeWidth="2.5"
-                        fill="none"
-                        strokeLinecap="round"
-                        strokeDasharray="31.4 62.8"
-                      />
-                    </svg>
-                  </div>
-                ) : (
-                  <Languages className={`w-5 h-5 ${brightness === 'day' ? 'text-[#71717A]' : 'text-[#A8A29E]'}`} />
-                )}
-              </button>
-
-              {/* Language Dropdown Menu */}
-              <AnimatePresence>
-                {showLanguageMenu && (
-                  <motion.div
-                    initial={{ opacity: 0, y: 10, scale: 0.95 }}
-                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={{ opacity: 0, y: 10, scale: 0.95 }}
-                    transition={{ duration: 0.2 }}
-                    className={`absolute top-12 right-0 w-72 ${brightness === 'day' ? 'bg-white' : 'bg-[#2A2520]'} border-[3px] border-[#18181B] rounded-lg shadow-[6px_6px_0px_0px_#18181B] z-50`}
-                  >
-                    <div className={`px-4 py-3 border-b-2 ${brightness === 'day' ? 'border-[#E5E5E5]' : 'border-[#52443A]'}`}>
-                      <div className={`text-[10px] font-bold uppercase tracking-wide ${brightness === 'day' ? 'text-[#71717A]' : 'text-[#A8A29E]'} mb-1`}>
-                        TRANSLATE TO
-                      </div>
-                      <div className={`text-xs ${brightness === 'day' ? 'text-[#52525B]' : 'text-[#D6D3D1]'}`}>
-                        Current: {selectedLanguage}
-                      </div>
-                      {isTranslating && translationStatus && (
-                        <div className="mt-2">
-                          <div className={`text-[10px] font-semibold ${brightness === 'day' ? 'text-[#71717A]' : 'text-[#A8A29E]'} mb-1`}>
-                            Translating: {translationStatus.translated_pages}/{translationStatus.total_pages} pages
-                          </div>
-                          <div className={`h-1.5 rounded-full overflow-hidden ${brightness === 'day' ? 'bg-[#E5E5E5]' : 'bg-[#52443A]'}`}>
-                            <div
-                              className="h-full bg-[#FDE047] transition-all duration-300"
-                              style={{ width: `${translationStatus.total_pages > 0 ? (translationStatus.translated_pages / translationStatus.total_pages) * 100 : 0}%` }}
-                            />
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                    <div className="max-h-80 overflow-y-auto custom-scrollbar">
-                      <style>{`
-                        .custom-scrollbar::-webkit-scrollbar {
-                          width: 8px;
-                        }
-                        .custom-scrollbar::-webkit-scrollbar-track {
-                          background: ${brightness === 'day' ? '#F4F4F5' : '#2A2520'};
-                          border-radius: 0px;
-                        }
-                        .custom-scrollbar::-webkit-scrollbar-thumb {
-                          background: ${brightness === 'day' ? '#D4D4D8' : '#52443A'};
-                          border-radius: 4px;
-                          border: 2px solid ${brightness === 'day' ? '#F4F4F5' : '#2A2520'};
-                        }
-                        .custom-scrollbar::-webkit-scrollbar-thumb:hover {
-                          background: ${brightness === 'day' ? '#A1A1AA' : '#78716C'};
-                        }
-                      `}</style>
-                      {languages.map((lang) => (
-                        <button
-                          key={lang.code}
-                          onClick={() => handleLanguageSelect(lang.name, lang.code)}
-                          className={`w-full flex items-center justify-between gap-3 px-4 py-3 transition-colors ${selectedLanguage === lang.name
-                            ? 'bg-[#FDE047]'
-                            : brightness === 'day'
-                              ? 'hover:bg-[#E5E1D8]'
-                              : 'hover:bg-[#52443A]'
-                            }`}
-                        >
-                          <div className="flex items-center gap-3">
-                            <span className="text-2xl">{lang.flag}</span>
-                            <span className={`text-sm font-semibold ${brightness === 'day' ? 'text-[#18181B]' : 'text-[#E7E5E4]'}`}>
-                              {lang.name}
-                            </span>
-                          </div>
-                          {selectedLanguage === lang.name && (
-                            <Check className="w-4 h-4 text-[#18181B]" strokeWidth={3} />
-                          )}
-                        </button>
-                      ))}
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </div>
-
-            <button
-              onClick={handleZoomIn}
-              disabled={fontSize >= 24}
-              className={`p-2 ${brightness === 'day' ? 'hover:bg-[#E5E1D8]' : 'hover:bg-[#52443A]'} rounded-lg transition-colors disabled:opacity-30 disabled:cursor-not-allowed`}
-            >
-              <ZoomIn className={`w-5 h-5 ${brightness === 'day' ? 'text-[#71717A]' : 'text-[#A8A29E]'}`} />
-            </button>
-
-            <div className={`w-px h-6 ${brightness === 'day' ? 'bg-[#E5E1D8]' : 'bg-[#52443A]'}`} />
-
-            <button
-              onClick={() => setBrightness(brightness === 'day' ? 'night' : 'day')}
-              className={`p-2 ${brightness === 'day' ? 'hover:bg-[#E5E1D8]' : 'hover:bg-[#52443A]'} rounded-lg transition-colors`}
-            >
-              {brightness === 'day' ? (
-                <Moon className="w-5 h-5 text-[#71717A]" />
-              ) : (
-                <Sun className="w-5 h-5 text-[#FDE047]" />
-              )}
-            </button>
-          </div>
-        </div>
-      </motion.div>
+      <CozyReaderToolbar
+        brightness={brightness}
+        onBack={onBack}
+        onUpgradeAccount={onUpgradeAccount}
+        isAnonymous={isAnonymous}
+        bookId={bookId}
+        fontSize={fontSize}
+        handleZoomOut={handleZoomOut}
+        handleZoomIn={handleZoomIn}
+        showLanguageMenu={showLanguageMenu}
+        setShowLanguageMenu={setShowLanguageMenu}
+        isTranslating={isTranslating}
+        translationStatus={translationStatus}
+        selectedLanguage={selectedLanguage}
+        handleLanguageSelect={handleLanguageSelect}
+        languages={languages}
+        setBrightness={setBrightness}
+      />
 
       {/* Split Screen Reader Layout */}
       <div className="max-w-[1800px] mx-auto pt-20 px-8 pb-12 min-h-screen flex items-center justify-center">
@@ -902,13 +771,33 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
                       exit={{ opacity: 0 }}
                       className="relative h-full p-12 pl-16 flex flex-col items-center justify-center"
                     >
-                      <Sparkles className={`w-12 h-12 mb-4 ${brightness === 'day' ? 'text-[#71717A]' : 'text-[#A8A29E]'}`} />
-                      <h2 className={`text-xl font-semibold mb-2 ${brightness === 'day' ? 'text-[#52525B]' : 'text-[#E7E5E4]'}`}>
-                        Preparing your reading experience...
-                      </h2>
-                      <p className={`text-sm ${brightness === 'day' ? 'text-[#71717A]' : 'text-[#78716C]'}`}>
-                        Content will appear shortly
-                      </p>
+                      {streamError ? (
+                        <>
+                          <X className={`w-12 h-12 mb-4 ${brightness === 'day' ? 'text-red-400' : 'text-red-500'}`} />
+                          <h2 className={`text-xl font-semibold mb-2 ${brightness === 'day' ? 'text-[#52525B]' : 'text-[#E7E5E4]'}`}>
+                            Failed to load book
+                          </h2>
+                          <p className={`text-sm mb-4 text-center ${brightness === 'day' ? 'text-[#71717A]' : 'text-[#78716C]'}`}>
+                            {streamError}
+                          </p>
+                          <button
+                            onClick={retryStream}
+                            className="px-5 py-2 bg-[#FDE047] border-3 border-[#18181B] rounded-lg font-bold text-[#18181B] hover:translate-x-[1px] hover:translate-y-[1px] shadow-[3px_3px_0px_0px_#18181B] transition-all duration-200"
+                          >
+                            Retry
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <Sparkles className={`w-12 h-12 mb-4 ${brightness === 'day' ? 'text-[#71717A]' : 'text-[#A8A29E]'}`} />
+                          <h2 className={`text-xl font-semibold mb-2 ${brightness === 'day' ? 'text-[#52525B]' : 'text-[#E7E5E4]'}`}>
+                            Preparing your reading experience...
+                          </h2>
+                          <p className={`text-sm ${brightness === 'day' ? 'text-[#71717A]' : 'text-[#78716C]'}`}>
+                            Content will appear shortly
+                          </p>
+                        </>
+                      )}
                     </motion.div>
                   ) : (
                     <motion.div
@@ -1273,578 +1162,61 @@ export default function CozyReader({ onBack, onUpgradeAccount, bookId, bookTitle
       </div>
 
       {/* Page Navigation Buttons */}
-      <motion.div
-        animate={{
-          x: debateModeOpen ? -240 : 0
-        }}
-        transition={{ type: 'spring', damping: 25, stiffness: 200 }}
-        className="fixed bottom-10 left-0 right-0 flex items-center justify-center gap-4 z-50"
-      >
-        <button
-          onClick={goToPreviousPage}
-          disabled={currentSpread === 0}
-          className={`p-3 rounded-lg border-4 border-[#18181B] shadow-[4px_4px_0px_0px_#000000] hover:shadow-[6px_6px_0px_0px_#000000] hover:translate-x-[-2px] hover:translate-y-[-2px] transition-all duration-200 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:translate-x-0 disabled:hover:translate-y-0 disabled:hover:shadow-[4px_4px_0px_0px_#000000] ${brightness === 'day'
-            ? 'bg-white text-[#18181B]'
-            : 'bg-[#2A2520] border-[#A8A29E] text-[#E7E5E4]'
-            }`}
-        >
-          <ChevronLeft className="w-5 h-5" strokeWidth={3} />
-        </button>
-
-        {/* Page indicator */}
-        <span className={`text-sm font-medium px-4 ${brightness === 'day' ? 'text-[#52525B]' : 'text-[#A8A29E]'}`}>
-          {totalSpreads > 0 ? `${currentSpread + 1} / ${totalSpreads}` : '...'}
-        </span>
-
-        <button
-          onClick={goToNextPage}
-          disabled={currentSpread >= totalSpreads - 1}
-          className={`p-3 rounded-lg border-4 border-[#18181B] shadow-[4px_4px_0px_0px_#000000] hover:shadow-[6px_6px_0px_0px_#000000] hover:translate-x-[-2px] hover:translate-y-[-2px] transition-all duration-200 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:translate-x-0 disabled:hover:translate-y-0 disabled:hover:shadow-[4px_4px_0px_0px_#000000] ${brightness === 'day'
-            ? 'bg-white text-[#18181B]'
-            : 'bg-[#2A2520] border-[#A8A29E] text-[#E7E5E4]'
-            }`}
-        >
-          <ChevronRight className="w-5 h-5" strokeWidth={3} />
-        </button>
-      </motion.div>
-
-      {/* Debate Mode Toggle Button */}
-      {!debateModeOpen && (
-        <motion.button
-          initial={{ x: 100, opacity: 0 }}
-          animate={{ x: 0, opacity: 1 }}
-          transition={{ delay: 0.5 }}
-          onClick={() => setDebateModeOpen(true)}
-          className={`fixed right-0 top-1/2 -translate-y-1/2 py-6 px-4 rounded-l-xl border-4 border-r-0 border-[#18181B] shadow-[-6px_6px_0px_0px_#000000] hover:shadow-[-8px_8px_0px_0px_#000000] hover:translate-x-[-2px] transition-all duration-200 z-50 flex flex-col items-center gap-2 ${brightness === 'day'
-            ? 'bg-[#FDE047] text-[#18181B]'
-            : 'bg-[#FDE047] text-[#18181B]'
-            }`}
-        >
-          <MessageCircle className="w-6 h-6" strokeWidth={3} />
-          <div
-            className="text-xs font-black uppercase tracking-wider"
-            style={{ writingMode: 'vertical-rl', textOrientation: 'mixed' }}
-          >
-            {chatReady ? 'Debate' : 'Chat Soon'}
-          </div>
-        </motion.button>
-      )}
+      <CozyReaderNavigation
+        brightness={brightness}
+        debateModeOpen={debateModeOpen}
+        goToPreviousPage={goToPreviousPage}
+        goToNextPage={goToNextPage}
+        currentSpread={currentSpread}
+        totalSpreads={totalSpreads}
+      />
 
       {/* Debate Mode Sidebar */}
-      <AnimatePresence>
-        {debateModeOpen && (
-          <motion.div
-            initial={{ x: '100%' }}
-            animate={{ x: 0 }}
-            exit={{ x: '100%' }}
-            transition={{ type: 'spring', damping: 25, stiffness: 200 }}
-            className={`fixed right-0 top-0 bottom-0 w-[480px] ${brightness === 'day' ? 'bg-white' : 'bg-[#2A2520]'
-              } border-l-4 border-[#18181B] shadow-[-8px_0px_0px_0px_#18181B] z-50 flex flex-col`}
-          >
-            {/* Header */}
-            <div className={`px-6 py-5 border-b-4 border-[#18181B] ${brightness === 'day' ? 'bg-[#FDE047]' : 'bg-[#FDE047]'
-              }`}>
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-lg bg-[#18181B] flex items-center justify-center">
-                    <Sparkles className="w-5 h-5 text-[#FDE047]" strokeWidth={3} />
-                  </div>
-                  <div>
-                    <h3 className="text-xl font-black text-[#18181B]">DEBATE MODE</h3>
-                    <p className="text-xs font-bold text-[#52525B]">Ask questions about the story</p>
-                  </div>
-                </div>
-                <button
-                  onClick={() => setDebateModeOpen(false)}
-                  className="w-10 h-10 rounded-lg border-3 border-[#18181B] bg-white hover:bg-[#F5F2E9] transition-colors flex items-center justify-center shadow-[3px_3px_0px_0px_#18181B] hover:shadow-[4px_4px_0px_0px_#18181B] hover:translate-x-[-1px] hover:translate-y-[-1px]"
-                >
-                  <X className="w-5 h-5 text-[#18181B]" strokeWidth={3} />
-                </button>
-              </div>
-            </div>
-
-            {/* Messages Container */}
-            <div className={`flex-1 overflow-y-auto p-6 space-y-4 ${brightness === 'day' ? 'bg-[#FAF8F3]' : 'bg-[#1A140E]'
-              }`}>
-              {debateMessages.length === 0 ? (
-                <div className="h-full flex flex-col items-center justify-center gap-4 text-center px-8">
-                  <div className={`w-20 h-20 rounded-2xl border-4 border-[#18181B] flex items-center justify-center ${brightness === 'day' ? 'bg-[#FDE047]' : 'bg-[#FDE047]'
-                    } shadow-[6px_6px_0px_0px_#18181B]`}>
-                    <MessageCircle className="w-10 h-10 text-[#18181B]" strokeWidth={2.5} />
-                  </div>
-                  <div>
-                    <p className={`text-lg font-black mb-2 ${brightness === 'day' ? 'text-[#18181B]' : 'text-[#E7E5E4]'
-                      }`}>
-                      Start a Conversation
-                    </p>
-                    <p className={`text-sm font-semibold ${brightness === 'day' ? 'text-[#71717A]' : 'text-[#A8A29E]'
-                      }`}>
-                      {chatReady ? 'Ask questions about characters, themes, plot points, or anything else in the story!' : 'Story chat unlocks after the reader index finishes building.'}
-                    </p>
-                  </div>
-                  {chatReady && (
-                    <div className={`mt-4 p-4 rounded-xl border-3 border-[#18181B] ${brightness === 'day' ? 'bg-[#E9D5FF]' : 'bg-[#3A342E]'
-                      } shadow-[4px_4px_0px_0px_#18181B]`}>
-                    <p className={`text-xs font-bold mb-2 ${brightness === 'day' ? 'text-[#18181B]' : 'text-[#E7E5E4]'
-                      }`}>
-                      ✨ TRY ASKING:
-                    </p>
-                    <ul className={`text-xs font-semibold space-y-1 ${brightness === 'day' ? 'text-[#52525B]' : 'text-[#D6D3D1]'
-                      }`}>
-                      <li>• What's the significance of the lighthouse?</li>
-                      <li>• Tell me about the artist</li>
-                      <li>• What are the themes of this story?</li>
-                    </ul>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <>
-                  {debateMessages.map((message, index) => (
-                    <motion.div
-                      key={index}
-                      initial={{ opacity: 0, y: 20 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={{ duration: 0.3 }}
-                      className={`flex ${message.type === 'user' ? 'justify-end' : 'justify-start'}`}
-                    >
-                      <div
-                        className={`max-w-[85%] p-4 rounded-xl border-4 border-[#18181B] shadow-[4px_4px_0px_0px_#18181B] ${message.type === 'user'
-                          ? brightness === 'day'
-                            ? 'bg-[#FDE047] text-[#18181B]'
-                            : 'bg-[#FDE047] text-[#18181B]'
-                          : brightness === 'day'
-                            ? 'bg-white text-[#3F3F46]'
-                            : 'bg-[#3A342E] text-[#E7E5E4]'
-                          }`}
-                      >
-                        <div className="flex items-start gap-3 w-full min-w-0">
-                          {message.type === 'ai' && (
-                            <div className="w-8 h-8 rounded-lg bg-[#18181B] flex items-center justify-center flex-shrink-0 mt-0.5">
-                              <Sparkles className="w-4 h-4 text-[#FDE047]" strokeWidth={3} />
-                            </div>
-                          )}
-                          <div className="text-sm font-medium leading-relaxed w-full min-w-0 break-words" style={{ fontFamily: 'Georgia, serif' }}>
-                            {message.type === 'ai' && message.badge && (
-                              <div className="mb-2 inline-flex items-center rounded-full bg-[#E9D5FF] px-2 py-1 text-[10px] font-black uppercase tracking-wide text-[#18181B]">
-                                {message.badge}
-                              </div>
-                            )}
-                            <ReactMarkdown
-                              remarkPlugins={[remarkGfm]}
-                              components={{
-                                p: ({ node, ...props }) => <p className="mb-2 last:mb-0" {...props} />,
-                                a: ({ node, ...props }) => <a className="underline hover:opacity-80 font-bold" target="_blank" rel="noopener noreferrer" {...props} />,
-                                ul: ({ node, ...props }) => <ul className="list-disc pl-4 mb-2 space-y-1" {...props} />,
-                                ol: ({ node, ...props }) => <ol className="list-decimal pl-4 mb-2 space-y-1" {...props} />,
-                                li: ({ node, ...props }) => <li className="pl-1" {...props} />,
-                                h1: ({ node, ...props }) => <h1 className="text-base font-bold mb-2 mt-4" {...props} />,
-                                h2: ({ node, ...props }) => <h2 className="text-sm font-bold mb-2 mt-3" {...props} />,
-                                h3: ({ node, ...props }) => <h3 className="text-sm font-bold mb-1 mt-2" {...props} />,
-                                blockquote: ({ node, ...props }) => <blockquote className="border-l-4 border-current pl-3 italic my-2 opacity-80" {...props} />,
-                                code: ({ node, className, children, ...props }) => {
-                                  return (
-                                    <code className={`${message.type === 'user' ? 'bg-black/5' : (brightness === 'day' ? 'bg-gray-100' : 'bg-black/20')} px-1.5 py-0.5 rounded text-xs font-mono`} {...props}>
-                                      {children}
-                                    </code>
-                                  );
-                                },
-                                pre: ({ children }) => (
-                                  <pre className={`${message.type === 'user' ? 'bg-black/5' : (brightness === 'day' ? 'bg-gray-100' : 'bg-black/20')} p-3 rounded-lg overflow-x-auto my-2`}>
-                                    {children}
-                                  </pre>
-                                ),
-                              }}
-                            >
-                              {message.text}
-                            </ReactMarkdown>
-                          </div>
-                        </div>
-                      </div>
-                    </motion.div>
-                  ))}
-                  {/* Streaming AI Response or Loading Indicator */}
-                  {(isDebateLoading || streamingText) && (
-                    <motion.div
-                      initial={{ opacity: 0, y: 10 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      className="flex justify-start"
-                    >
-                      <div
-                        className={`max-w-[85%] p-4 rounded-xl border-4 border-[#18181B] shadow-[4px_4px_0px_0px_#18181B] ${brightness === 'day' ? 'bg-white text-[#3F3F46]' : 'bg-[#3A342E] text-[#E7E5E4]'
-                          }`}
-                      >
-                        <div className="flex items-start gap-3 w-full min-w-0">
-                          <div className="w-8 h-8 rounded-lg bg-[#18181B] flex items-center justify-center flex-shrink-0 mt-0.5">
-                            <Sparkles className={`w-4 h-4 text-[#FDE047] ${!streamingText ? 'animate-pulse' : ''}`} strokeWidth={3} />
-                          </div>
-                          {activeBadge && (
-                            <div className="mt-1 inline-flex h-fit items-center rounded-full bg-[#E9D5FF] px-2 py-1 text-[10px] font-black uppercase tracking-wide text-[#18181B]">
-                              {activeBadge}
-                            </div>
-                          )}
-                          {streamingText ? (
-                            <div className="text-sm font-medium leading-relaxed w-full min-w-0 break-words" style={{ fontFamily: 'Georgia, serif' }}>
-                              <ReactMarkdown
-                                remarkPlugins={[remarkGfm]}
-                                components={{
-                                  p: ({ node, ...props }) => <p className="mb-2 last:mb-0" {...props} />,
-                                  a: ({ node, ...props }) => <a className="underline hover:opacity-80 font-bold" target="_blank" rel="noopener noreferrer" {...props} />,
-                                  ul: ({ node, ...props }) => <ul className="list-disc pl-4 mb-2 space-y-1" {...props} />,
-                                  ol: ({ node, ...props }) => <ol className="list-decimal pl-4 mb-2 space-y-1" {...props} />,
-                                  li: ({ node, ...props }) => <li className="pl-1" {...props} />,
-                                  h1: ({ node, ...props }) => <h1 className="text-base font-bold mb-2 mt-4" {...props} />,
-                                  h2: ({ node, ...props }) => <h2 className="text-sm font-bold mb-2 mt-3" {...props} />,
-                                  h3: ({ node, ...props }) => <h3 className="text-sm font-bold mb-1 mt-2" {...props} />,
-                                  blockquote: ({ node, ...props }) => <blockquote className="border-l-4 border-current pl-3 italic my-2 opacity-80" {...props} />,
-                                  code: ({ node, className, children, ...props }) => {
-                                    return (
-                                      <code className={`${brightness === 'day' ? 'bg-gray-100' : 'bg-black/20'} px-1.5 py-0.5 rounded text-xs font-mono`} {...props}>
-                                        {children}
-                                      </code>
-                                    );
-                                  },
-                                  pre: ({ children }) => (
-                                    <pre className={`${brightness === 'day' ? 'bg-gray-100' : 'bg-black/20'} p-3 rounded-lg overflow-x-auto my-2`}>
-                                      {children}
-                                    </pre>
-                                  ),
-                                }}
-                              >
-                                {streamingText}
-                              </ReactMarkdown>
-                              <span className="inline-block w-2 h-4 bg-current animate-pulse ml-0.5" />
-                            </div>
-                          ) : (
-                            <div className="flex gap-1 px-1">
-                              <div className={`w-2 h-2 rounded-full animate-bounce ${brightness === 'day' ? 'bg-[#3F3F46]' : 'bg-[#E7E5E4]'}`} style={{ animationDelay: '0s' }} />
-                              <div className={`w-2 h-2 rounded-full animate-bounce ${brightness === 'day' ? 'bg-[#3F3F46]' : 'bg-[#E7E5E4]'}`} style={{ animationDelay: '0.15s' }} />
-                              <div className={`w-2 h-2 rounded-full animate-bounce ${brightness === 'day' ? 'bg-[#3F3F46]' : 'bg-[#E7E5E4]'}`} style={{ animationDelay: '0.3s' }} />
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    </motion.div>
-                  )}
-                  <div ref={messagesEndRef} />
-                </>
-              )}
-            </div>
-
-            {/* Input Area */}
-            <div className={`p-4 border-t-4 border-[#18181B] ${brightness === 'day' ? 'bg-white' : 'bg-[#2A2520]'
-              }`}>
-              <div className="flex gap-3">
-                <input
-                  type="text"
-                  value={inputMessage}
-                  onChange={(e) => setInputMessage(e.target.value)}
-                  onKeyPress={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey) {
-                      e.preventDefault();
-                      handleSendMessage();
-                    }
-                  }}
-                  placeholder={chatReady ? 'Ask a question about the story...' : 'Chat is still indexing the story...'}
-                  className={`flex-1 px-4 py-3 rounded-lg border-4 border-[#18181B] font-medium text-sm transition-all focus:outline-none focus:shadow-[4px_4px_0px_0px_#18181B] ${brightness === 'day'
-                    ? 'bg-[#FAF8F3] text-[#18181B] placeholder-[#A1A1AA]'
-                    : 'bg-[#1A140E] text-[#E7E5E4] placeholder-[#78716C]'
-                    }`}
-                  disabled={!chatReady}
-                />
-                <button
-                  onClick={handleSendMessage}
-                  disabled={!inputMessage.trim() || !chatReady}
-                  className={`px-5 py-3 rounded-lg border-4 border-[#18181B] font-black shadow-[4px_4px_0px_0px_#000000] hover:shadow-[6px_6px_0px_0px_#000000] hover:translate-x-[-2px] hover:translate-y-[-2px] transition-all duration-200 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:translate-x-0 disabled:hover:translate-y-0 disabled:hover:shadow-[4px_4px_0px_0px_#000000] ${brightness === 'day'
-                    ? 'bg-[#FDE047] text-[#18181B]'
-                    : 'bg-[#FDE047] text-[#18181B]'
-                    }`}
-                >
-                  <Send className="w-5 h-5" strokeWidth={3} />
-                </button>
-              </div>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* Music Player Toggle Button */}
-      {!playerOpen && (
-        <motion.button
-          initial={{ x: -100, opacity: 0 }}
-          animate={{ x: 0, opacity: 1 }}
-          transition={{ delay: 0.5 }}
-          onClick={() => setPlayerOpen(true)}
-          className={`fixed left-0 top-1/2 -translate-y-1/2 py-6 px-4 rounded-r-xl border-4 border-l-0 border-[#18181B] shadow-[6px_6px_0px_0px_#000000] hover:shadow-[8px_8px_0px_0px_#000000] hover:translate-x-[2px] transition-all duration-200 z-50 flex flex-col items-center gap-2 ${brightness === 'day'
-            ? 'bg-[#A78BFA] text-[#18181B]'
-            : 'bg-[#A78BFA] text-[#18181B]'
-            }`}
-        >
-          <Music className="w-6 h-6" strokeWidth={3} />
-          <div
-            className="text-xs font-black uppercase tracking-wider"
-            style={{ writingMode: 'vertical-rl', textOrientation: 'mixed' }}
-          >
-            Player
-          </div>
-        </motion.button>
-      )}
+      <CozyReaderChat
+        brightness={brightness}
+        debateModeOpen={debateModeOpen}
+        setDebateModeOpen={setDebateModeOpen}
+        chatReady={chatReady}
+        debateMessages={debateMessages}
+        isDebateLoading={isDebateLoading}
+        streamingText={streamingText}
+        activeBadge={activeBadge}
+        inputMessage={inputMessage}
+        setInputMessage={setInputMessage}
+        handleSendMessage={handleSendMessage}
+      />
 
       {/* Music Player Sidebar */}
-      <AnimatePresence>
-        {playerOpen && (
-          <motion.div
-            initial={{ x: '-100%' }}
-            animate={{ x: 0 }}
-            exit={{ x: '-100%' }}
-            transition={{ type: 'spring', damping: 25, stiffness: 200 }}
-            className={`fixed left-0 top-0 bottom-0 w-[380px] ${brightness === 'day' ? 'bg-[#18181B]' : 'bg-[#1A140E]'
-              } border-r-4 border-[#18181B] shadow-[8px_0px_0px_0px_#18181B] z-50 flex flex-col`}
-          >
-            {/* Header */}
-            <div className="px-6 py-5 flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-lg bg-[#A78BFA] flex items-center justify-center">
-                  <Music className="w-5 h-5 text-[#18181B]" strokeWidth={3} />
-                </div>
-                <div>
-                  <h3 className="text-xl font-black text-white">NOW READING</h3>
-                  <p className="text-xs font-bold text-[#A8A29E]">Audio Book Player</p>
-                </div>
-              </div>
-              <button
-                onClick={() => setPlayerOpen(false)}
-                className="w-10 h-10 rounded-lg border-3 border-[#52443A] bg-[#2A2520] hover:bg-[#3A342E] transition-colors flex items-center justify-center shadow-[3px_3px_0px_0px_rgba(0,0,0,0.5)] hover:shadow-[4px_4px_0px_0px_rgba(0,0,0,0.5)] hover:translate-x-[-1px] hover:translate-y-[-1px]"
-              >
-                <X className="w-5 h-5 text-white" strokeWidth={3} />
-              </button>
-            </div>
-
-            {/* Book Cover Card - Spotify Style */}
-            <div className="px-6 pb-6 flex-1 flex flex-col">
-              <div
-                className="relative w-full aspect-square rounded-2xl overflow-hidden border-4 border-[#52443A] shadow-[8px_8px_0px_0px_rgba(168,162,158,0.3)]"
-              >
-                <img
-                  src={coverImage}
-                  alt="Book Cover"
-                  className="w-full h-full object-cover"
-                />
-                {/* Gradient overlay for better text visibility */}
-                <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent" />
-
-                {/* Book Info Overlay */}
-                <div className="absolute bottom-0 left-0 right-0 p-6">
-                  <h2 className="text-2xl font-black text-white mb-1" style={{ fontFamily: 'Georgia, serif' }}>
-                    {bookTitle || 'The Lighthouse Keeper\'s Daughter'}
-                  </h2>
-                  <p className="text-sm font-semibold text-[#A8A29E]">
-                    {leftPage ? `Page ${leftPage.pageNumber}` : ''}
-                  </p>
-                </div>
-
-                {/* Playing indicator */}
-                {isPlaying && !isPaused && (
-                  <div className="absolute top-4 right-4">
-                    <div className="flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#22C55E] border-2 border-[#18181B]">
-                      <motion.div
-                        className="w-1 h-3 bg-[#18181B] rounded-full"
-                        animate={{ scaleY: [1, 1.5, 0.8, 1.2, 1] }}
-                        transition={{ repeat: Infinity, duration: 0.8 }}
-                      />
-                      <motion.div
-                        className="w-1 h-3 bg-[#18181B] rounded-full"
-                        animate={{ scaleY: [1.2, 0.8, 1.5, 1, 1.2] }}
-                        transition={{ repeat: Infinity, duration: 0.8, delay: 0.1 }}
-                      />
-                      <motion.div
-                        className="w-1 h-3 bg-[#18181B] rounded-full"
-                        animate={{ scaleY: [0.8, 1.2, 1, 1.5, 0.8] }}
-                        transition={{ repeat: Infinity, duration: 0.8, delay: 0.2 }}
-                      />
-                      <span className="text-xs font-black text-[#18181B] ml-1">LIVE</span>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Progress Bar */}
-              <div className="mt-6 px-2">
-                <div className="relative h-2 bg-[#2A2520] rounded-full border-2 border-[#52443A] overflow-hidden">
-                  <motion.div
-                    className="absolute left-0 top-0 bottom-0 bg-gradient-to-r from-[#A78BFA] to-[#C4B5FD] rounded-full"
-                    initial={{ width: '0%' }}
-                    animate={{ width: `${Math.max(progressRatio * 100, isAudioLoading ? 8 : 0)}%` }}
-                    transition={{ duration: 0.4, ease: 'easeOut' }}
-                  />
-                </div>
-                <div className="flex items-center justify-between mt-2">
-                  <span className="text-xs font-bold text-[#A8A29E]">
-                    {isAudioLoading
-                      ? 'Preparing audio...'
-                      : isPlaying
-                        ? `Speaking as ${currentPart?.speaker_label || 'Narrator'}`
-                        : !audioReady
-                          ? 'Audio warming up'
-                        : audioCapability === 'starter_ready'
-                            ? 'Starter ready'
-                          : audioCapability === 'partial'
-                              ? 'More audio generating'
-                              : audioManifest.length > 0
-                                ? 'Audiobook ready'
-                                : 'Not Started'}
-                  </span>
-                  <span className="text-xs font-bold text-[#A8A29E]">
-                    {currentPart ? `Page ${currentPart.page_number}` : `Spread ${currentSpread + 1} of ${totalSpreads}`}
-                  </span>
-                </div>
-              </div>
-
-              {/* Player Controls - Spotify Style */}
-              <div className="mt-8">
-                <div className="flex items-center justify-center gap-4">
-                  {/* Previous Page Button */}
-                  <button
-                    onClick={goToPreviousPage}
-                    disabled={currentSpread === 0}
-                    className="w-12 h-12 rounded-full bg-[#2A2520] border-3 border-[#52443A] hover:border-[#A78BFA] hover:bg-[#3A342E] transition-all flex items-center justify-center shadow-[4px_4px_0px_0px_rgba(0,0,0,0.5)] hover:shadow-[6px_6px_0px_0px_rgba(0,0,0,0.5)] hover:translate-x-[-2px] hover:translate-y-[-2px] disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:translate-x-0 disabled:hover:translate-y-0"
-                  >
-                    <SkipBack className="w-5 h-5 text-white" strokeWidth={2.5} />
-                  </button>
-
-                  {/* Play/Pause Button */}
-                  <button
-                    onClick={handleAudioToggle}
-                    disabled={!audioReady}
-                    className="w-16 h-16 rounded-full bg-[#A78BFA] border-4 border-[#18181B] hover:bg-[#C4B5FD] hover:scale-110 transition-all flex items-center justify-center shadow-[6px_6px_0px_0px_#000000] hover:shadow-[8px_8px_0px_0px_#000000] hover:translate-x-[-2px] hover:translate-y-[-2px]"
-                  >
-                    {isPlaying ? (
-                      isPaused ? (
-                        <Play className="w-7 h-7 text-[#18181B] ml-1" strokeWidth={3} fill="#18181B" />
-                      ) : (
-                        <Pause className="w-7 h-7 text-[#18181B]" strokeWidth={3} fill="#18181B" />
-                      )
-                    ) : (
-                      <Play className="w-7 h-7 text-[#18181B] ml-1" strokeWidth={3} fill="#18181B" />
-                    )}
-                  </button>
-
-                  {/* Next Page Button */}
-                  <button
-                    onClick={goToNextPage}
-                    disabled={currentSpread === totalSpreads - 1}
-                    className="w-12 h-12 rounded-full bg-[#2A2520] border-3 border-[#52443A] hover:border-[#A78BFA] hover:bg-[#3A342E] transition-all flex items-center justify-center shadow-[4px_4px_0px_0px_rgba(0,0,0,0.5)] hover:shadow-[6px_6px_0px_0px_rgba(0,0,0,0.5)] hover:translate-x-[-2px] hover:translate-y-[-2px] disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:translate-x-0 disabled:hover:translate-y-0"
-                  >
-                    <SkipForward className="w-5 h-5 text-white" strokeWidth={2.5} />
-                  </button>
-                </div>
-
-              </div>
-
-              {/* Speed Control & Chapter List */}
-              <div className="mt-auto pt-6 border-t-2 border-[#52443A] space-y-3">
-                {/* Speed Selector */}
-                <div className="relative">
-                  <button
-                    onClick={() => setShowSpeedMenu(!showSpeedMenu)}
-                    className="w-full flex items-center justify-between px-4 py-3 rounded-lg border-3 border-[#52443A] bg-[#2A2520] hover:bg-[#3A342E] transition-all text-white font-bold text-sm shadow-[3px_3px_0px_0px_rgba(0,0,0,0.5)] hover:shadow-[4px_4px_0px_0px_rgba(0,0,0,0.5)] hover:translate-x-[-1px] hover:translate-y-[-1px]"
-                  >
-                    <span className="text-[#A8A29E]">SPEED:</span>
-                    <span className="text-white">{playbackSpeed}x</span>
-                  </button>
-
-                  {/* Speed Menu Dropdown */}
-                  <AnimatePresence>
-                    {showSpeedMenu && (
-                      <motion.div
-                        initial={{ opacity: 0, y: -10, scale: 0.95 }}
-                        animate={{ opacity: 1, y: 0, scale: 1 }}
-                        exit={{ opacity: 0, y: -10, scale: 0.95 }}
-                        transition={{ duration: 0.2 }}
-                        className="absolute bottom-full left-0 right-0 mb-2 bg-[#2A2520] border-3 border-[#52443A] rounded-lg shadow-[4px_4px_0px_0px_rgba(0,0,0,0.5)] overflow-hidden z-50"
-                      >
-                        {[0.5, 0.75, 0.9, 1.0, 1.25, 1.5, 1.75, 2.0].map((speed) => (
-                          <button
-                            key={speed}
-                            onClick={() => {
-                              setPlaybackSpeed(speed);
-                              setShowSpeedMenu(false);
-                            }}
-                            className={`w-full px-4 py-3 text-left font-bold text-sm transition-all ${playbackSpeed === speed
-                              ? 'bg-[#A78BFA] text-[#18181B]'
-                              : 'text-white hover:bg-[#3A342E]'
-                              }`}
-                          >
-                            <div className="flex items-center justify-between">
-                              <span>{speed}x</span>
-                              {playbackSpeed === speed && (
-                                <Check className="w-4 h-4" strokeWidth={3} />
-                              )}
-                            </div>
-                          </button>
-                        ))}
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
-                </div>
-
-                {/* Chapter List Button */}
-                <div className="relative">
-                  <button
-                    onClick={() => setShowChapterList(!showChapterList)}
-                    className="w-full flex items-center justify-between px-4 py-3 rounded-lg border-3 border-[#52443A] bg-[#2A2520] hover:bg-[#3A342E] transition-all text-white font-bold text-sm shadow-[3px_3px_0px_0px_rgba(0,0,0,0.5)] hover:shadow-[4px_4px_0px_0px_rgba(0,0,0,0.5)] hover:translate-x-[-1px] hover:translate-y-[-1px]"
-                  >
-                    <span className="text-[#A8A29E]">SPREADS</span>
-                    <span className="text-white">{currentSpread + 1}/{totalSpreads}</span>
-                  </button>
-
-                  {/* Chapter List Dropdown */}
-                  <AnimatePresence>
-                    {showChapterList && (
-                      <motion.div
-                        initial={{ opacity: 0, y: -10, scale: 0.95 }}
-                        animate={{ opacity: 1, y: 0, scale: 1 }}
-                        exit={{ opacity: 0, y: -10, scale: 0.95 }}
-                        transition={{ duration: 0.2 }}
-                        className="absolute bottom-full left-0 right-0 mb-2 bg-[#2A2520] border-3 border-[#52443A] rounded-lg shadow-[4px_4px_0px_0px_rgba(0,0,0,0.5)] overflow-hidden z-50 max-h-[400px] overflow-y-auto"
-                      >
-                        {spreads.map((spread, index) => (
-                          <button
-                            key={index}
-                            onClick={() => {
-                              stopPlayback();
-                              setCurrentSpread(index);
-                              setShowChapterList(false);
-                            }}
-                            className={`w-full px-4 py-3 text-left transition-all border-b border-[#52443A] last:border-b-0 ${currentSpread === index
-                              ? 'bg-[#A78BFA] text-[#18181B]'
-                              : 'text-white hover:bg-[#3A342E]'
-                              }`}
-                          >
-                            <div className="flex items-center justify-between mb-1">
-                              <span className="text-[10px] font-black uppercase tracking-wide">
-                                SPREAD {index + 1}
-                              </span>
-                              {currentSpread === index && (
-                                <Check className="w-4 h-4" strokeWidth={3} />
-                              )}
-                            </div>
-                            <div className="text-xs font-semibold line-clamp-1" style={{ fontFamily: 'Georgia, serif' }}>
-                              Pages {spread.leftPage?.pageNumber || '-'} - {spread.rightPage?.pageNumber || '-'}
-                            </div>
-                          </button>
-                        ))}
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
-                </div>
-              </div>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-
+      <CozyReaderAudioPlayer
+        brightness={brightness}
+        playerOpen={playerOpen}
+        setPlayerOpen={setPlayerOpen}
+        coverImage={coverImage}
+        bookTitle={bookTitle}
+        leftPage={leftPage}
+        isPlaying={isPlaying}
+        isPaused={isPaused}
+        progressRatio={progressRatio}
+        isAudioLoading={isAudioLoading}
+        currentPart={currentPart}
+        audioReady={audioReady}
+        audioCapability={audioCapability}
+        audioManifest={audioManifest}
+        currentSpread={currentSpread}
+        totalSpreads={totalSpreads}
+        goToPreviousPage={goToPreviousPage}
+        goToNextPage={goToNextPage}
+        handleAudioToggle={handleAudioToggle}
+        showSpeedMenu={showSpeedMenu}
+        setShowSpeedMenu={setShowSpeedMenu}
+        playbackSpeed={playbackSpeed}
+        setPlaybackSpeed={setPlaybackSpeed}
+        showChapterList={showChapterList}
+        setShowChapterList={setShowChapterList}
+        spreads={spreads}
+        stopPlayback={stopPlayback}
+        setCurrentSpread={setCurrentSpread}
+      />
     </div>
   );
 }

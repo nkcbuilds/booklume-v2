@@ -126,6 +126,8 @@ export function useDefinition(): UseDefinitionReturn {
     }, [fetchExplain]);
 
     const clearResult = useCallback(() => {
+        setIsDefinitionLoading(false);
+        setIsContextLoading(false);
         setDefinition(null);
         setDefinitionError(null);
         setContextUsage(null);

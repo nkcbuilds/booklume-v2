@@ -8,6 +8,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import logging
 import os
 import re
 from collections import Counter
@@ -18,9 +19,11 @@ from typing import Any, Optional
 import fitz
 from google.cloud import pubsub_v1
 from google.cloud import firestore as g_firestore
+from google.cloud.firestore_v1.base_query import FieldFilter
 from google.genai import types
 
 from .book_service import GEMINI_LOCATION, book_service, gemini_client
+from .storage import storage_service
 
 
 PIPELINE_STAGE_ORDER = [
@@ -101,6 +104,7 @@ IMAGE_LAYOUT_HERO = "hero"
 IMAGE_MAX_PER_BOOK = 5
 IMAGE_QUOTA_PER_MINUTE = 5
 IMAGE_RATE_LIMIT_COLLECTION = "pipeline_rate_limits"
+LOGGER = logging.getLogger(__name__)
 
 
 def slugify(value: str) -> str:
@@ -203,15 +207,14 @@ class CanonicalBookPipeline:
         return book_dir
 
     def get_runtime_url(self, book_id: str, relative_path: str) -> str:
-        rel = relative_path.replace("\\", "/").lstrip("/")
-        return f"/runtime/books/{book_id}/{rel}"
+        return storage_service.get_url(book_id, relative_path)
 
     def save_uploaded_pdf(self, book_id: str, filename: str, content: bytes) -> str:
-        book_dir = self.get_book_dir(book_id)
         suffix = Path(filename).suffix or ".pdf"
-        pdf_path = book_dir / f"source{suffix}"
-        pdf_path.write_bytes(content)
-        return str(pdf_path)
+        storage_service.save_file(
+            book_id, f"source{suffix}", content, content_type="application/pdf"
+        )
+        return f"source{suffix}"
 
     def compute_feature_state(self, book_data: dict[str, Any]) -> dict[str, bool]:
         capabilities = book_data.get("capabilities") or self.default_capabilities()
@@ -328,7 +331,16 @@ class CanonicalBookPipeline:
         return "reader_ready"
 
     def _update_book(self, book_id: str, payload: dict[str, Any]) -> None:
-        self.db.collection("books").document(book_id).set(payload, merge=True)
+        try:
+            self.db.collection("books").document(book_id).update(payload)
+        except g_firestore.exceptions.NotFound:
+            # If the document does not exist, update will fail.
+            # This acts as consistency protection against recreating a deleted book.
+            LOGGER.warning(
+                "Tombstone protection: failed to update book %s (likely deleted)",
+                book_id,
+                exc_info=True,
+            )
 
     def _set_phase_state(
         self,
@@ -520,7 +532,11 @@ class CanonicalBookPipeline:
 
     def list_active_jobs(self, book_id: str) -> list[dict[str, Any]]:
         jobs = []
-        query = self._job_collection().where("book_id", "==", book_id).stream()
+        query = (
+            self._job_collection()
+            .where(filter=FieldFilter("book_id", "==", book_id))
+            .stream()
+        )
         for doc in query:
             data = doc.to_dict()
             if data.get("status") not in {"pending", "running"}:
@@ -600,6 +616,8 @@ class CanonicalBookPipeline:
     def _replace_collection(
         self, book_ref, collection_name: str, items: list[dict[str, Any]], id_key: str
     ) -> None:
+        if not book_ref.get().exists:
+            return
         collection = book_ref.collection(collection_name)
         for existing in collection.stream():
             existing.reference.delete()
@@ -609,16 +627,18 @@ class CanonicalBookPipeline:
     def _upsert_collection_items(
         self, book_ref, collection_name: str, items: list[dict[str, Any]], id_key: str
     ) -> None:
+        if not book_ref.get().exists:
+            return
         collection = book_ref.collection(collection_name)
         for item in items:
             collection.document(str(item[id_key])).set(item, merge=True)
 
     def _extract_pages_in_chunks(
         self,
-        pdf_path: str,
+        pdf_content: bytes,
         chunk_size: int = PAGE_CHUNK_SIZE,
     ) -> tuple[list[list[dict[str, Any]]], dict[str, Any]]:
-        doc = fitz.open(pdf_path)
+        doc = fitz.open(stream=pdf_content, filetype="pdf")
         metadata = doc.metadata or {}
         chunks: list[list[dict[str, Any]]] = []
         current_chunk: list[dict[str, Any]] = []
@@ -840,9 +860,9 @@ class CanonicalBookPipeline:
         return merged
 
     def _extract_pages(
-        self, pdf_path: str
+        self, pdf_content: bytes
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        doc = fitz.open(pdf_path)
+        doc = fitz.open(stream=pdf_content, filetype="pdf")
         pages: list[dict[str, Any]] = []
         metadata = doc.metadata or {}
         for index, page in enumerate(doc, start=1):
@@ -1549,11 +1569,20 @@ class CanonicalBookPipeline:
                 prompt_pack["prompt_pack"],
                 aspect_ratio=prompt_pack.get("aspect_ratio", "16:9"),
             )
-            if image_base64:
-                file_path = self.get_book_dir(book_id) / relative_path
-                file_path.write_bytes(base64.b64decode(image_base64))
-                asset["status"] = "generated"
-                asset["image_url"] = self.get_runtime_url(book_id, relative_path)
+            if image_base64 and len(image_base64) > 0:
+                content = base64.b64decode(image_base64)
+                if len(content) > 0:
+                    storage_service.save_file(
+                        book_id, relative_path, content, content_type="image/png"
+                    )
+                    asset["status"] = "generated"
+                    asset["image_url"] = self.get_runtime_url(book_id, relative_path)
+                else:
+                    asset["status"] = "error"
+                    asset["error"] = "Image generation returned an empty result"
+            else:
+                asset["status"] = "error"
+                asset["error"] = "Image generation returned an empty result"
         except Exception as exc:
             asset["status"] = "error"
             asset["error"] = str(exc)
@@ -1737,8 +1766,9 @@ class CanonicalBookPipeline:
 
         extension = self._audio_file_extension(inline_data.mime_type)
         relative_path = f"audio/{segment_id}-{part_id}{extension}"
-        file_path = self.get_book_dir(book_id) / relative_path
-        file_path.write_bytes(inline_data.data)
+        storage_service.save_file(
+            book_id, relative_path, inline_data.data, content_type=inline_data.mime_type
+        )
         return relative_path, self.get_runtime_url(book_id, relative_path)
 
     def _audio_manifest_needs_reset(
@@ -1768,12 +1798,7 @@ class CanonicalBookPipeline:
         return False
 
     def _clear_audio_runtime(self, book_id: str) -> None:
-        audio_dir = self.get_book_dir(book_id) / "audio"
-        if not audio_dir.exists():
-            return
-        for item in audio_dir.iterdir():
-            if item.is_file():
-                item.unlink(missing_ok=True)
+        storage_service.delete_prefix(book_id, "audio/")
 
     def invalidate_legacy_audio_if_needed(
         self,
@@ -1804,20 +1829,25 @@ class CanonicalBookPipeline:
         capabilities["audio"] = CAPABILITY_PENDING
         refreshed_book["capabilities"] = capabilities
         refreshed_book["feature_state"] = self.compute_feature_state(refreshed_book)
-        book_ref.set(
-            {
-                "audio_generation_started": False,
-                "audio_generated_at": None,
-                "audio_reset_required": True,
-                "audio_reset_at": datetime.now(timezone.utc),
-                "audio_engine": AUDIO_ENGINE,
-                "audio_version": AUDIO_VERSION,
-                "audio_language": AUDIO_LANGUAGE,
-                "capabilities": capabilities,
-                "feature_state": refreshed_book["feature_state"],
-            },
-            merge=True,
-        )
+        try:
+            book_ref.update(
+                {
+                    "audio_generation_started": False,
+                    "audio_generated_at": None,
+                    "audio_reset_required": True,
+                    "audio_reset_at": datetime.now(timezone.utc),
+                    "audio_engine": AUDIO_ENGINE,
+                    "audio_version": AUDIO_VERSION,
+                    "audio_language": AUDIO_LANGUAGE,
+                    "capabilities": capabilities,
+                    "feature_state": refreshed_book["feature_state"],
+                }
+            )
+        except Exception as e:
+            LOGGER.error(
+                f"Failed to update audio invalidation fields for book {book_id}: {e}",
+                exc_info=True,
+            )
         return refreshed_book, True
 
     async def _generate_audio_segment(
@@ -1940,7 +1970,11 @@ class CanonicalBookPipeline:
             segment.to_dict()
             for segment in book_ref.collection("audio_segments").stream()
         ]
-        existing_ids = {segment["segment_id"] for segment in existing_segments}
+        existing_ids = {
+            segment["segment_id"]
+            for segment in existing_segments
+            if segment.get("status") in {"ready", "completed"}
+        }
         return self.enqueue_audio_backfill_jobs(
             book_id,
             book_data.get("artifact_version") or "v1",
@@ -2027,8 +2061,14 @@ class CanonicalBookPipeline:
         book_id = job["book_id"]
         artifact_version = job["artifact_version"]
         pdf_path = book_data.get("pdf_storage_path")
-        if not pdf_path or not Path(pdf_path).exists():
-            raise RuntimeError("Stored PDF not found for processing.")
+
+        # Handle legacy absolute paths or relative paths
+        if pdf_path and os.path.isabs(pdf_path):
+            pdf_path = Path(pdf_path).name
+
+        pdf_content = storage_service.read_file(book_id, pdf_path or "source.pdf")
+        if not pdf_content or len(pdf_content) == 0:
+            raise RuntimeError("Stored PDF is empty or invalid for processing.")
 
         merged = self._merge_book_runtime(
             book_data,
@@ -2042,7 +2082,7 @@ class CanonicalBookPipeline:
             book_id, merged, JOB_TYPE_INGEST, "running", progress=0
         )
         chunks, extracted_metadata = self._extract_pages_in_chunks(
-            pdf_path, PAGE_CHUNK_SIZE
+            pdf_content, PAGE_CHUNK_SIZE
         )
         total_pages = extracted_metadata.get("page_count", 0)
         visible_pages = 0
@@ -2222,11 +2262,17 @@ class CanonicalBookPipeline:
         asset = await self._generate_image_asset(
             job["book_id"], scene, prompt_pack, image_plan
         )
+        if not book_ref.get().exists:
+            return
         asset["artifact_version"] = job["artifact_version"]
         book_ref.collection("image_assets").document(asset["asset_id"]).set(
             asset, merge=True
         )
-        self._refresh_image_progress(job["book_id"], book_ref.get().to_dict())
+        refreshed_book_data = book_ref.get().to_dict()
+        self._refresh_image_progress(job["book_id"], refreshed_book_data)
+        if asset.get("status") != "generated":
+            error_message = asset.get("error") or "Image generation failed"
+            raise RuntimeError(error_message)
 
     async def _run_audio_job(
         self,
@@ -2280,6 +2326,8 @@ class CanonicalBookPipeline:
             for page in pages
         }
         plan = book_data.get("audio_plan") or self._build_audio_plan(pages, chapters)
+        if not plan:
+            return
         target_segment = (
             plan[0]
             if starter_only
@@ -2311,6 +2359,8 @@ class CanonicalBookPipeline:
             tone_lookup,
             bool(target_segment.get("is_starter")),
         )
+        if not book_ref.get().exists:
+            return
         book_ref.collection("audio_segments").document(segment_id).set(
             segment, merge=True
         )

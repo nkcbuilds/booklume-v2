@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { apiGet, apiPost, ApiError } from '../lib/api';
+import { apiGet, apiPost, ApiError, apiFetch } from '../lib/api';
 import { API_BASE_URL } from '../lib/config';
 
 export interface AudioPart {
@@ -66,6 +66,8 @@ export function useAudiobook(): UseAudiobookReturn {
     const audioRef = useRef<HTMLAudioElement | null>(null);
     const queueRef = useRef<AudioPart[]>([]);
     const activeBookIdRef = useRef<string | null>(null);
+    const currentAudioObjectUrlRef = useRef<string | null>(null);
+    const abortControllerRef = useRef<AbortController | null>(null);
     const totalReadyParts = useMemo(
         () => manifest.flatMap((segment) => segment.parts).filter((part) => part.status === 'ready').length,
         [manifest]
@@ -76,6 +78,57 @@ export function useAudiobook(): UseAudiobookReturn {
         const index = all.findIndex((part) => part.part_id === currentPart.part_id);
         return index >= 0 ? index + 1 : 0;
     }, [manifest, currentPart]);
+
+    const clearCurrentAudioObjectUrl = useCallback(() => {
+        if (currentAudioObjectUrlRef.current) {
+            URL.revokeObjectURL(currentAudioObjectUrlRef.current);
+            currentAudioObjectUrlRef.current = null;
+        }
+    }, []);
+
+    const resolveAudioSource = useCallback(async (url?: string | null): Promise<string | null> => {
+        if (abortControllerRef.current) {
+            abortControllerRef.current.abort();
+        }
+        const controller = new AbortController();
+        abortControllerRef.current = controller;
+
+        const normalized = normalizeUrl(url);
+        if (!normalized) return null;
+
+        if (!normalized.includes('/runtime/')) {
+            return normalized;
+        }
+
+        let runtimePath: string;
+        if (normalized.startsWith(API_BASE_URL)) {
+            runtimePath = normalized.slice(API_BASE_URL.length);
+        } else {
+            try {
+                const parsed = new URL(normalized);
+                runtimePath = parsed.pathname;
+            } catch {
+                runtimePath = normalized;
+            }
+        }
+
+        try {
+            const response = await apiFetch(runtimePath, { signal: controller.signal });
+            if (!response.ok) {
+                return null;
+            }
+            const blob = await response.blob();
+            clearCurrentAudioObjectUrl();
+            const objectUrl = URL.createObjectURL(blob);
+            currentAudioObjectUrlRef.current = objectUrl;
+            return objectUrl;
+        } catch (err) {
+            if (err instanceof Error && err.name === 'AbortError') {
+                return null;
+            }
+            throw err;
+        }
+    }, [clearCurrentAudioObjectUrl]);
 
     const loadManifest = useCallback(async (bookId: string): Promise<AudioSegment[]> => {
         setIsLoading(true);
@@ -117,7 +170,7 @@ export function useAudiobook(): UseAudiobookReturn {
                 if (readyParts.length > 0) {
                     queueRef.current = readyParts.slice(1);
                     const first = readyParts[0];
-                    const src = normalizeUrl(first.audio_url);
+                    const src = await resolveAudioSource(first.audio_url);
                     if (src && audioRef.current) {
                         audioRef.current.src = src;
                         audioRef.current.playbackRate = playbackSpeed;
@@ -137,7 +190,7 @@ export function useAudiobook(): UseAudiobookReturn {
             setIsPaused(false);
             return;
         }
-        const src = normalizeUrl(next.audio_url);
+        const src = await resolveAudioSource(next.audio_url);
         if (!src || !audioRef.current) {
             void playNext();
             return;
@@ -152,7 +205,7 @@ export function useAudiobook(): UseAudiobookReturn {
             setIsPlaying(false);
             setIsPaused(false);
         });
-    }, [currentPart, loadManifest, playbackSpeed]);
+    }, [currentPart, loadManifest, playbackSpeed, resolveAudioSource]);
 
     const startPlayback = useCallback(async (bookId: string, fromPage = 1) => {
         const segments = await loadManifest(bookId);
@@ -171,7 +224,7 @@ export function useAudiobook(): UseAudiobookReturn {
         audioRef.current.onended = () => { void playNext(); };
         audioRef.current.onerror = () => { void playNext(); };
         const first = readyParts[0];
-        const src = normalizeUrl(first.audio_url);
+        const src = await resolveAudioSource(first.audio_url);
         if (!src) return;
         audioRef.current.src = src;
         audioRef.current.playbackRate = playbackSpeed;
@@ -181,7 +234,7 @@ export function useAudiobook(): UseAudiobookReturn {
         await audioRef.current.play().catch(() => {
             setIsPlaying(false);
         });
-    }, [loadManifest, playbackSpeed, playNext, requestMoreAudio]);
+    }, [loadManifest, playbackSpeed, playNext, requestMoreAudio, resolveAudioSource]);
 
     const togglePlayback = useCallback(() => {
         if (!audioRef.current) return;
@@ -200,13 +253,15 @@ export function useAudiobook(): UseAudiobookReturn {
         if (audioRef.current) {
             audioRef.current.pause();
             audioRef.current.currentTime = 0;
+            audioRef.current.src = '';
         }
+        clearCurrentAudioObjectUrl();
         activeBookIdRef.current = null;
         queueRef.current = [];
         setCurrentPart(null);
         setIsPlaying(false);
         setIsPaused(false);
-    }, []);
+    }, [clearCurrentAudioObjectUrl]);
 
     useEffect(() => {
         if (audioRef.current) {
@@ -220,8 +275,9 @@ export function useAudiobook(): UseAudiobookReturn {
                 audioRef.current.pause();
                 audioRef.current.src = '';
             }
+            clearCurrentAudioObjectUrl();
         };
-    }, []);
+    }, [clearCurrentAudioObjectUrl]);
 
     return {
         manifest,
